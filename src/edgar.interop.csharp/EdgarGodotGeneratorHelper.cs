@@ -1,242 +1,240 @@
-﻿namespace Edgar.Interop.CSharp;
+namespace Edgar.Interop.CSharp;
 
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 
 using Edgar.Geometry;
 using Edgar.GraphBasedGenerator.Common;
 using Edgar.GraphBasedGenerator.Grid2D;
+using static GlobalHelper;
 
-public unsafe static class EdgarGodotGeneratorHelper
+public static unsafe class EdgarGodotGeneratorHelper
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterLayers_ProceduresDelegate(IntPtr layers_Ptr);
+    private delegate int VisitItem(IntPtr item);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterLnkBoundary_ProceduresDelegate(int x, int y);
+    private delegate int VisitTemplate(IntPtr name, IntPtr lnk);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterDoors_ProceduresDelegate(IntPtr door);
+    private delegate int VisitPoint(int x, int y);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterDoor_ProceduresDelegate(int x1, int y1, int x2, int y2);
+    private delegate int VisitSegment(int x1, int y1, int x2, int y2);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterLayer_ProceduresDelegate(IntPtr name, IntPtr lnk);
+    private delegate int VisitNode(IntPtr node, int layer, int isCorridor, int repeatMode);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterNodes_ProceduresDelegate(IntPtr node, int layer, bool is_corridor, int repeat_mode);
+    private delegate int VisitEdge(IntPtr fromNode, IntPtr toNode);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterEdges_ProceduresDelegate(IntPtr from_node, IntPtr to_node);
+    private delegate int VisitTransformation(int transformation);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void FillRoomDelegate(IntPtr result, byte *room, int posX, int posY, bool is_corridor, byte* template_name, int transformation, int *outline_pts, int outline_size, int doors_count, IntPtr doors_from_rooms, IntPtr doors_to_rooms, int *doors_line_data);
+    private delegate int FillRoom(IntPtr rooms, byte* name, int x, int y, int isCorridor,
+        byte* template, int transformation, int* outline, int outlineSize, int doorCount,
+        IntPtr* fromRooms, IntPtr* toRooms, int* lines);
 
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    public delegate void IterTransformations_ProceduresDelegate(int transformation);
+    private sealed record GeneratorState(GraphBasedGeneratorGrid2D<string> Generator, HashSet<string> Rooms);
 
-    // Use 'normal' instead of 'pinned' as 'pinned' can be troublesome when dealing with object-to-object references
-    // We only need to save a unique identifier for C# objects in C++, not the actual address,
-    // because we don't need to modify C# objects directly in C++.
-    // If such a need arises, modifications can be done through C# functions.
-    // The key focus is on referencing rather than direct access (address)
-    [UnmanagedCallersOnly(EntryPoint = nameof(csharp_obj_alloc_edgar_godot_generator))]
-    public static IntPtr csharp_obj_alloc_edgar_godot_generator(IntPtr nodes_Ptr, IntPtr edges_Ptr, IntPtr layers_Ptr, int minimum_room_distance) 
+    [UnmanagedCallersOnly(EntryPoint = nameof(edgar_alloc_v2), CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static IntPtr edgar_alloc_v2(IntPtr nodes, IntPtr edges, IntPtr layers,
+        int minimum_room_distance, int room_template_repeat_mode_default, int room_template_repeat_mode_override)
     {
         try
         {
-            if (nodes_Ptr == IntPtr.Zero || edges_Ptr == IntPtr.Zero || layers_Ptr == IntPtr.Zero)
-            {
-                GlobalHelper.GDPrint?.Invoke("[Edgar.GDExtension] csharp_obj_alloc_edgar_godot_generator: null pointer argument");
-                return IntPtr.Zero;
-            }
-            var obj = get_generator(nodes_Ptr, edges_Ptr, layers_Ptr, minimum_room_distance);
-            if (obj == null)
-            {
-                GlobalHelper.GDPrint?.Invoke("[Edgar.GDExtension] csharp_obj_alloc_edgar_godot_generator: failed to create generator");
-                return IntPtr.Zero;
-            }
-            var handle = GCHandle.Alloc(obj);
-            var obj_handle_Ptr = GCHandle.ToIntPtr(handle);
-            return obj_handle_Ptr;
+            if (Callbacks == null || nodes == IntPtr.Zero || edges == IntPtr.Zero ||
+                layers == IntPtr.Zero || minimum_room_distance < 0) return IntPtr.Zero;
+
+            var state = CreateGenerator(nodes, edges, layers, minimum_room_distance,
+                RepeatMode(room_template_repeat_mode_default), RepeatMode(room_template_repeat_mode_override));
+            // Only the owning native generator may release this opaque handle.
+            return GCHandle.ToIntPtr(GCHandle.Alloc(state, GCHandleType.Normal));
         }
         catch (Exception ex)
         {
-            try { GlobalHelper.GDPrint?.Invoke($"[Edgar.GDExtension] csharp_obj_alloc_edgar_godot_generator failed: {ex.Message}"); } catch { }
+            Report(ex);
             return IntPtr.Zero;
         }
     }
-    [UnmanagedCallersOnly(EntryPoint = nameof(csharp_obj_edgar_generator_generate))]
-    public static void csharp_obj_edgar_generator_generate(IntPtr handle_Ptr, IntPtr rooms_Ptr, IntPtr fill_room_Ptr)
+
+    private static RoomTemplateRepeatMode? RepeatMode(int value)
+    {
+        if (value == -1) return null;
+        if (value < 0 || !Enum.IsDefined((RoomTemplateRepeatMode)value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Invalid repeat mode.");
+        return (RoomTemplateRepeatMode)value;
+    }
+
+    private static string ReadName(IntPtr name)
+    {
+        var value = Marshal.PtrToStringUTF8(name);
+        if (string.IsNullOrEmpty(value)) throw new ArgumentException("Missing name.");
+        return value;
+    }
+
+    private static Func<RoomTemplateRepeatMode, RoomTemplateGrid2D> ReadTemplate(IntPtr name, IntPtr lnk)
+    {
+        // The native CharString is borrowed only until VisitTemplate returns.
+        string templateName = ReadName(name);
+        List<Vector2Int> points = [];
+        Iterate<VisitPoint>(Callbacks->Boundary, lnk, (x, y) => Visit(() => points.Add(new(x, y))));
+        var boundary = new PolygonGrid2D(points);
+
+        List<DoorGrid2D> doors = [];
+        Iterate<VisitItem>(Callbacks->Doors, lnk, door => Visit(() =>
+        {
+            Iterate<VisitSegment>(Callbacks->Door, door, (x1, y1, x2, y2) => Visit(() =>
+                doors.Add(new(new(x1, y1), new(x2, y2)))));
+        }));
+        var manualDoors = new ManualDoorModeGrid2D(doors);
+
+        List<TransformationGrid2D> transformations = null;
+        Iterate<VisitTransformation>(Callbacks->Transformations, lnk, value => Visit(() =>
+        {
+            var transformation = (TransformationGrid2D)value;
+            if (!Enum.IsDefined(transformation)) throw new ArgumentException("Invalid transformation.");
+            transformations ??= [];
+            transformations.Add(transformation);
+        }));
+
+        return mode => new RoomTemplateGrid2D(boundary, manualDoors, templateName,
+            allowedTransformations: transformations, repeatMode: mode);
+    }
+
+    private static GeneratorState CreateGenerator(IntPtr nodes, IntPtr edges, IntPtr layers,
+        int distance, RoomTemplateRepeatMode? defaultMode, RoomTemplateRepeatMode? overrideMode)
+    {
+        var level = new LevelDescriptionGrid2D<string> { MinimumRoomDistance = distance };
+        var templates = new List<List<Func<RoomTemplateRepeatMode, RoomTemplateGrid2D>>>();
+        Iterate<VisitItem>(Callbacks->Layers, layers, layer => Visit(() =>
+        {
+            var builders = new List<Func<RoomTemplateRepeatMode, RoomTemplateGrid2D>>();
+            Iterate<VisitTemplate>(Callbacks->Layer, layer, (name, lnk) => Visit(() =>
+                builders.Add(ReadTemplate(name, lnk))));
+            templates.Add(builders);
+        }));
+
+        var rooms = new HashSet<string>(StringComparer.Ordinal);
+        // Resolve the level fallback before comparing identities: inherited and explicit
+        // NoRepeat must select the same instance of each template in this layer.
+        var levelDefault = defaultMode ?? RoomTemplateRepeatMode.NoRepeat;
+        var choicesByMode = new Dictionary<(int Layer, RoomTemplateRepeatMode Mode), RoomTemplateGrid2D[]>();
+        Iterate<VisitNode>(Callbacks->Nodes, nodes, (node, layer, corridor, repeatMode) => Visit(() =>
+        {
+            string name = ReadName(node);
+            if (!rooms.Add(name) || layer < 0 || layer >= templates.Count || templates[layer].Count == 0)
+                throw new ArgumentException($"Invalid room or layer: {name}.");
+
+            var nodeMode = RepeatMode(repeatMode);
+            var mode = overrideMode ?? nodeMode ?? levelDefault;
+            if (!choicesByMode.TryGetValue((layer, mode), out var choices))
+            {
+                choices = templates[layer].Select(build => build(mode)).ToArray();
+                choicesByMode.Add((layer, mode), choices);
+            }
+            level.AddRoom(name, new RoomDescriptionGrid2D(corridor != 0, choices.ToList()));
+        }));
+        if (rooms.Count == 0) throw new ArgumentException("No rooms.");
+
+        Iterate<VisitEdge>(Callbacks->Edges, edges, (from, to) => Visit(() =>
+        {
+            string source = ReadName(from);
+            string target = ReadName(to);
+            if (!rooms.Contains(source) || !rooms.Contains(target))
+                throw new ArgumentException("Unknown edge endpoint.");
+            level.AddConnection(source, target);
+        }));
+        return new GeneratorState(new GraphBasedGeneratorGrid2D<string>(level), rooms);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = nameof(edgar_inject_seed_v2), CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int edgar_inject_seed_v2(IntPtr handle, int seed)
     {
         try
         {
-            if (handle_Ptr == IntPtr.Zero || rooms_Ptr == IntPtr.Zero || fill_room_Ptr == IntPtr.Zero)
-            {
-                GlobalHelper.GDPrint?.Invoke("[Edgar.GDExtension] csharp_obj_edgar_generator_generate: null pointer argument");
-                return;
-            }
-            var action = Marshal.GetDelegateForFunctionPointer<FillRoomDelegate>(fill_room_Ptr);
+            if (handle == IntPtr.Zero || GCHandle.FromIntPtr(handle).Target is not GeneratorState state) return 0;
+            state.Generator.InjectRandomGenerator(new(seed));
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Report(ex);
+            return 0;
+        }
+    }
 
-            var handle = GCHandle.FromIntPtr(handle_Ptr);
-            var generator = (GraphBasedGeneratorGrid2D<string>)handle.Target;
-            if (generator == null)
-            {
-                GlobalHelper.GDPrint?.Invoke("[Edgar.GDExtension] csharp_obj_edgar_generator_generate: generator is null");
-                return;
-            }
-            var layout = generator.GenerateLayout();
-            
+    [UnmanagedCallersOnly(EntryPoint = nameof(edgar_generate_v2), CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int edgar_generate_v2(IntPtr handle, IntPtr rooms, IntPtr fill_room)
+    {
+        try
+        {
+            if (handle == IntPtr.Zero || rooms == IntPtr.Zero || fill_room == IntPtr.Zero ||
+                GCHandle.FromIntPtr(handle).Target is not GeneratorState state) return 0;
+            var fill = Marshal.GetDelegateForFunctionPointer<FillRoom>(fill_room);
+            var layout = state.Generator.GenerateLayout();
+            if (layout?.Rooms == null) return 0;
+
+            var remaining = new HashSet<string>(state.Rooms, StringComparer.Ordinal);
             foreach (var room in layout.Rooms)
             {
-                var outline = room.Outline.GetPoints().SelectMany(p => new int[] { p.X, p.Y }).ToArray();
-                var doors = room.Doors;
-                var doorsCount = doors.Count;
+                if (!remaining.Remove(room.Room) || string.IsNullOrEmpty(room.RoomTemplate?.Name) ||
+                    room.Doors == null) return 0;
 
-                var roomBytes = System.Text.Encoding.UTF8.GetBytes((room.Room ?? "") + '\0');
-                var templateBytes = System.Text.Encoding.UTF8.GetBytes((room.RoomTemplate?.Name ?? "") + '\0');
-
-                fixed (byte* roomNamePtr = roomBytes)
-                fixed (byte* templateNamePtr = templateBytes)
-                fixed (int* outline_Ptr = outline)
+                var name = Encoding.UTF8.GetBytes(room.Room + '\0');
+                var template = Encoding.UTF8.GetBytes(room.RoomTemplate.Name + '\0');
+                var outline = room.Outline.GetPoints().SelectMany(p => new[] { p.X, p.Y }).ToArray();
+                int count = room.Doors.Count;
+                var from = new IntPtr[count];
+                var to = new IntPtr[count];
+                var lines = new int[checked(count * 4)];
+                var pins = new GCHandle[count * 2];
+                try
                 {
-                    if (doorsCount == 0)
+                    for (int i = 0; i < count; ++i)
                     {
-                        action(rooms_Ptr, roomNamePtr, room.Position.X, room.Position.Y, room.IsCorridor, templateNamePtr, (int)room.Transformation, outline_Ptr, outline.Length, 0, IntPtr.Zero, IntPtr.Zero, null);
+                        var door = room.Doors[i];
+                        if (!state.Rooms.Contains(door.FromRoom) || !state.Rooms.Contains(door.ToRoom)) return 0;
+                        from[i] = PinName(door.FromRoom, out pins[i * 2]);
+                        to[i] = PinName(door.ToRoom, out pins[i * 2 + 1]);
+                        lines[i * 4] = door.DoorLine.From.X;
+                        lines[i * 4 + 1] = door.DoorLine.From.Y;
+                        lines[i * 4 + 2] = door.DoorLine.To.X;
+                        lines[i * 4 + 3] = door.DoorLine.To.Y;
                     }
-                    else
+
+                    fixed (byte* namePtr = name, templatePtr = template)
+                    fixed (int* outlinePtr = outline, linePtr = lines)
+                    fixed (IntPtr* fromPtr = from, toPtr = to)
                     {
-                        var fromRoomHandles = new GCHandle[doorsCount];
-                        var toRoomHandles = new GCHandle[doorsCount];
-                        var fromRoomPtrs = new IntPtr[doorsCount];
-                        var toRoomPtrs = new IntPtr[doorsCount];
-                        var doorsLineData = new int[doorsCount * 4];
-
-                        try
-                        {
-                            for (int i = 0; i < doorsCount; i++)
-                            {
-                                var door = doors[i];
-
-                                var fromBytes = System.Text.Encoding.UTF8.GetBytes(door.FromRoom + '\0');
-                                var toBytes = System.Text.Encoding.UTF8.GetBytes(door.ToRoom + '\0');
-
-                                fromRoomHandles[i] = GCHandle.Alloc(fromBytes, GCHandleType.Pinned);
-                                toRoomHandles[i] = GCHandle.Alloc(toBytes, GCHandleType.Pinned);
-
-                                fromRoomPtrs[i] = fromRoomHandles[i].AddrOfPinnedObject();
-                                toRoomPtrs[i] = toRoomHandles[i].AddrOfPinnedObject();
-
-                                doorsLineData[i * 4 + 0] = door.DoorLine.From.X;
-                                doorsLineData[i * 4 + 1] = door.DoorLine.From.Y;
-                                doorsLineData[i * 4 + 2] = door.DoorLine.To.X;
-                                doorsLineData[i * 4 + 3] = door.DoorLine.To.Y;
-                            }
-
-                            var fromRoomArrayHandle = GCHandle.Alloc(fromRoomPtrs, GCHandleType.Pinned);
-                            var toRoomArrayHandle = GCHandle.Alloc(toRoomPtrs, GCHandleType.Pinned);
-
-                            fixed (int* doorsLinePtr = doorsLineData)
-                            {
-                                action(rooms_Ptr, roomNamePtr, room.Position.X, room.Position.Y, room.IsCorridor, templateNamePtr, (int)room.Transformation, outline_Ptr, outline.Length, doorsCount, fromRoomArrayHandle.AddrOfPinnedObject(), toRoomArrayHandle.AddrOfPinnedObject(), doorsLinePtr);
-                            }
-
-                            fromRoomArrayHandle.Free();
-                            toRoomArrayHandle.Free();
-                        }
-                        finally
-                        {
-                            for (int i = 0; i < doorsCount; i++)
-                            {
-                                if (fromRoomHandles[i].IsAllocated) fromRoomHandles[i].Free();
-                                if (toRoomHandles[i].IsAllocated) toRoomHandles[i].Free();
-                            }
-                        }
+                        if (fill(rooms, namePtr, room.Position.X, room.Position.Y, room.IsCorridor ? 1 : 0,
+                            templatePtr, (int)room.Transformation, outlinePtr, outline.Length,
+                            count, fromPtr, toPtr, linePtr) != 1) return 0;
                     }
                 }
-            }
-        }
-        catch (Exception ex)
-        {
-            try { GlobalHelper.GDPrint?.Invoke($"[Edgar.GDExtension] csharp_obj_edgar_generator_generate failed: {ex.Message}"); } catch { }
-        }
-    }
-    [UnmanagedCallersOnly(EntryPoint = nameof(csharp_obj_edgar_generator_inject_seed))]
-    public static void csharp_obj_edgar_generator_inject_seed(IntPtr handle_Ptr, int seed)
-    {
-        try
-        {
-            if (handle_Ptr == IntPtr.Zero)
-            {
-                GlobalHelper.GDPrint?.Invoke("[Edgar.GDExtension] csharp_obj_edgar_generator_inject_seed: null pointer argument");
-                return;
-            }
-            var handle = GCHandle.FromIntPtr(handle_Ptr);
-            var generator = (GraphBasedGeneratorGrid2D<string>)handle.Target;
-            if (generator == null)
-            {
-                GlobalHelper.GDPrint?.Invoke("[Edgar.GDExtension] csharp_obj_edgar_generator_inject_seed: generator is null");
-                return;
-            }
-            generator.InjectRandomGenerator(new(seed));
-        }
-        catch (Exception ex)
-        {
-            try { GlobalHelper.GDPrint?.Invoke($"[Edgar.GDExtension] csharp_obj_edgar_generator_inject_seed failed: {ex.Message}"); } catch { }
-        }
-    }
-    private static GraphBasedGeneratorGrid2D<string> get_generator(IntPtr nodes_Ptr, IntPtr edges_Ptr, IntPtr layers_Ptr, int minimum_room_distance)
-    {
-        var level_description = new LevelDescriptionGrid2D<string>();
-        level_description.MinimumRoomDistance = minimum_room_distance;
-
-        var layers_count = (int)GlobalHelper.ArrayGetSize(layers_Ptr);
-        var layer_template_builders = new List<List<Func<RoomTemplateRepeatMode?, RoomTemplateGrid2D>>>();
-
-        void IterLayers(IntPtr layer)
-        {
-            var builders = new List<Func<RoomTemplateRepeatMode?, RoomTemplateGrid2D>>(layers_count);
-            void IterLayer(IntPtr name, IntPtr lnk)
-            {
-                List<Vector2Int> pts = [];
-                GlobalHelper.IterLnkBoundary(lnk, Marshal.GetFunctionPointerForDelegate<IterLnkBoundary_ProceduresDelegate>((x, y) => pts.Add(new(x, y))));
-                var boundary = new PolygonGrid2D(pts);
-
-                List<DoorGrid2D> doors_list = [];
-                GlobalHelper.IterDoors(lnk, Marshal.GetFunctionPointerForDelegate<IterDoors_ProceduresDelegate>(door => 
-                    GlobalHelper.IterDoor(door, Marshal.GetFunctionPointerForDelegate<IterDoor_ProceduresDelegate>((x1, y1, x2, y2)
-                        => doors_list.Add(new(new(x1, y1), new(x2, y2)))))));
-
-                List<TransformationGrid2D> transformations = null;
-                GlobalHelper.IterTransformations(lnk, Marshal.GetFunctionPointerForDelegate<IterTransformations_ProceduresDelegate>(transformation =>
+                finally
                 {
-                    transformations ??= [];
-                    transformations.Add((TransformationGrid2D)transformation);
-                }));
-
-                var manual_door = new ManualDoorModeGrid2D(doors_list);
-                builders.Add(repeatMode => new RoomTemplateGrid2D(boundary, manual_door, Marshal.PtrToStringUTF8(name), allowedTransformations: transformations, repeatMode: repeatMode));
+                    for (int i = 0; i < pins.Length; ++i)
+                        if (pins[i].IsAllocated) pins[i].Free();
+                }
             }
-            GlobalHelper.IterLayer(layer, Marshal.GetFunctionPointerForDelegate<IterLayer_ProceduresDelegate>(IterLayer));
-            layer_template_builders.Add(builders);
+            return remaining.Count == 0 ? 1 : 0;
         }
+        catch (Exception ex)
+        {
+            Report(ex);
+            return 0;
+        }
+    }
 
-        GlobalHelper.IterLayers(layers_Ptr, Marshal.GetFunctionPointerForDelegate<IterLayers_ProceduresDelegate>(IterLayers));
-
-        GlobalHelper.IterNodes(nodes_Ptr, Marshal.GetFunctionPointerForDelegate<IterNodes_ProceduresDelegate>((node, layer, is_corridor, repeat_mode)
-            => {
-                var repeat_mode_enum = (repeat_mode >= 0) ? (RoomTemplateRepeatMode?)repeat_mode : null;
-                var room_templates = layer_template_builders[layer].Select(b => b(repeat_mode_enum)).ToList();
-                level_description.AddRoom(Marshal.PtrToStringUTF8(node), new RoomDescriptionGrid2D(is_corridor, room_templates));
-            }));
-
-        GlobalHelper.IterEdges(edges_Ptr, Marshal.GetFunctionPointerForDelegate<IterEdges_ProceduresDelegate>((from_node, to_node)
-            => level_description.AddConnection(Marshal.PtrToStringUTF8(from_node), Marshal.PtrToStringUTF8(to_node))));
-
-        return new GraphBasedGeneratorGrid2D<string>(level_description);
+    private static IntPtr PinName(string name, out GCHandle pin)
+    {
+        pin = GCHandle.Alloc(Encoding.UTF8.GetBytes(name + '\0'), GCHandleType.Pinned);
+        return pin.AddrOfPinnedObject();
     }
 }

@@ -2,68 +2,57 @@
 #ifndef EDGAR_GODOT_GENERATOR_H
 #define EDGAR_GODOT_GENERATOR_H
 
-// We don't need windows.h in this plugin but many others do and it throws up on itself all the time
-// So best to include it and make sure CI warns us when we use something Microsoft took for their own goals....
-#ifdef WIN32
-#include <windows.h>
-#endif
-
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/classes/resource.hpp>
+#include <godot_cpp/variant/array.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/variant.hpp>
 
 #include "_csharp_global_helper.h"
 
 using namespace godot;
 
-extern "C" {
-    void *csharp_obj_alloc_edgar_godot_generator(Dictionary *nodes, TypedArray<Dictionary> *edges, TypedArray<Dictionary> *layers, int minimum_room_distance, int room_template_repeat_mode_default, int room_template_repeat_mode_override);
-    void csharp_obj_edgar_generator_generate(void *handle_Ptr, void *result, void *fill_room);
-    void csharp_obj_edgar_generator_inject_seed(void *handle_Ptr, int seed);
+namespace edgar {
+    bool read_int32(const Variant &value, int32_t &out);
 }
 
-class EdgarGodotGenerator : public RefCounted {
-    GDCLASS(EdgarGodotGenerator, RefCounted);
+using FillRoom = int32_t (EDGAR_CALL *)(void *, const char *, int32_t, int32_t, int32_t,
+        const char *, int32_t, const int32_t *, int32_t, int32_t,
+        const char *const *, const char *const *, const int32_t *);
+
+extern "C" {
+    void *EDGAR_CALL edgar_alloc_v2(Dictionary *nodes, Array *edges, Array *layers,
+            int32_t minimum_room_distance, int32_t room_template_repeat_mode_default,
+            int32_t room_template_repeat_mode_override);
+    int32_t EDGAR_CALL edgar_generate_v2(void *handle, void *rooms, FillRoom fill_room);
+    int32_t EDGAR_CALL edgar_inject_seed_v2(void *handle, int32_t seed);
+}
+
+class EdgarNativeGenerator : public RefCounted {
+    GDCLASS(EdgarNativeGenerator, RefCounted);
 
 protected:
-    void *csharp_obj_handle;
-    Dictionary _nodes;
-    TypedArray<Dictionary> _edges;
-    TypedArray<Dictionary> _layers;
-    int _minimum_room_distance;
-    int _room_template_repeat_mode_default;
-    int _room_template_repeat_mode_override;
-
     static void _bind_methods();
-    void ensure_generator();
 
 private:
-    static Dictionary get_lnk(const String &template_name, Ref<Resource> proxy = Ref<Resource>());
+    void *handle = nullptr;
+    bool try_inject_seed(int64_t seed);
+    static Dictionary get_lnk(const String &template_name, Ref<Resource> proxy);
 
 public:
-    EdgarGodotGenerator() : RefCounted() {
-        this->csharp_obj_handle = nullptr;
-    }
-    ~EdgarGodotGenerator() {
-        if (this->csharp_obj_handle == nullptr) return;
-        csharp_obj_free(this->csharp_obj_handle);
-        this->csharp_obj_handle = nullptr;
-    }
+    EdgarNativeGenerator() = default;
+    EdgarNativeGenerator(const EdgarNativeGenerator &) = delete;
+    ~EdgarNativeGenerator() override;
 
-    void *get_csharp_obj_handle() {
-        return this->csharp_obj_handle;
-    }
+    static Ref<EdgarNativeGenerator> cons(Dictionary nodes, Array edges, Array layers,
+            Variant minimum_room_distance = 0, Variant room_template_repeat_mode_default = -1,
+            Variant room_template_repeat_mode_override = -1);
+    static Ref<EdgarNativeGenerator> from_resource(Ref<Resource> resource);
+    static bool resource_valid(Ref<Resource> resource);
 
-    static Ref<EdgarGodotGenerator> cons(Dictionary nodes, TypedArray<Dictionary> edges, TypedArray<Dictionary> layers, int minimum_room_distance = 0, int room_template_repeat_mode_default = 2, int room_template_repeat_mode_override = -1);
-
-    static Ref<EdgarGodotGenerator> from_resource(Ref<Resource> resource);
-
-    static bool resource_valid(Ref<Resource> resource) {
-        return !resource.is_null() && resource->has_meta("is_edgar_graph");
-    }
-
-    void inject_seed(int seed);
+    void inject_seed(int64_t seed);
     Dictionary generate_layout();
-    Dictionary generate_layout_with_seed_injection(int seed);
+    Dictionary generate_layout_with_seed_injection(int64_t seed);
 };
 
 #endif // EDGAR_GODOT_GENERATOR_H

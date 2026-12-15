@@ -1,7 +1,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
-#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/variant/typed_array.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/classes/scene_state.hpp>
@@ -12,30 +12,37 @@
 
 using namespace godot;
 
-Ref<EdgarGodotGenerator> EdgarGodotGenerator::cons(Dictionary nodes, TypedArray<Dictionary> edges, TypedArray<Dictionary> layers, int minimum_room_distance, int room_template_repeat_mode_default, int room_template_repeat_mode_override) {
-    EdgarGodotGenerator *self = memnew(EdgarGodotGenerator);
-    self->_nodes = nodes;
-    self->_edges = edges;
-    self->_layers = layers;
-    self->_minimum_room_distance = minimum_room_distance;
-    self->_room_template_repeat_mode_default = room_template_repeat_mode_default;
-    self->_room_template_repeat_mode_override = room_template_repeat_mode_override;
+EdgarNativeGenerator::~EdgarNativeGenerator() {
+    if (handle) edgar_free_v2(handle);
+}
+
+Ref<EdgarNativeGenerator> EdgarNativeGenerator::cons(Dictionary nodes, Array edges, Array layers,
+        Variant minimum_room_distance, Variant room_template_repeat_mode_default,
+        Variant room_template_repeat_mode_override) {
+    int32_t distance, default_mode, override_mode;
+    if (nodes.is_empty() || layers.is_empty() ||
+            !edgar::read_int32(minimum_room_distance, distance) || distance < 0 ||
+            !edgar::read_int32(room_template_repeat_mode_default, default_mode) || default_mode < -1 ||
+            !edgar::read_int32(room_template_repeat_mode_override, override_mode) || override_mode < -1) {
+        return {};
+    }
+
+    Ref<EdgarNativeGenerator> self;
+    self.instantiate();
+    self->handle = edgar_alloc_v2(&nodes, &edges, &layers, distance, default_mode, override_mode);
+    if (!self->handle) return {};
     return self;
 }
 
-void EdgarGodotGenerator::ensure_generator() {
-    if (csharp_obj_handle != nullptr) {
-        return;
-    }
-    csharp_obj_handle = csharp_obj_alloc_edgar_godot_generator(&_nodes, &_edges, &_layers, _minimum_room_distance, _room_template_repeat_mode_default, _room_template_repeat_mode_override);
+bool EdgarNativeGenerator::resource_valid(Ref<Resource> resource) {
+    return resource.is_valid() && resource->has_meta("is_edgar_graph");
 }
 
-Dictionary EdgarGodotGenerator::get_lnk(const String &template_name, Ref<Resource> proxy) {
-    if (proxy.is_null()) {
-        proxy = EdgarGodot::get_proxy();
-    }
+Dictionary EdgarNativeGenerator::get_lnk(const String &template_name, Ref<Resource> proxy) {
     if (proxy.is_valid()) {
-        return proxy->call("get_lnk", template_name);
+        const Variant value = proxy->call("get_lnk", template_name);
+        if (value.get_type() != Variant::DICTIONARY) return {};
+        return value;
     }
 
     Ref<PackedScene> _template = ResourceLoader::get_singleton()->load(template_name);
@@ -44,127 +51,129 @@ Dictionary EdgarGodotGenerator::get_lnk(const String &template_name, Ref<Resourc
         return Dictionary();
     }
     Ref<SceneState> scene_state = _template->get_state();
+    if (scene_state.is_null() || scene_state->get_node_count() == 0) return {};
     for (int i = 0; i < scene_state->get_node_property_count(0); i++) {
         String prop_name = scene_state->get_node_property_name(0, i);
         if (prop_name == "metadata/lnk") {
-            return scene_state->get_node_property_value(0, i);
+            const Variant value = scene_state->get_node_property_value(0, i);
+            if (value.get_type() != Variant::DICTIONARY) return {};
+            return value;
         }
     }
     return Dictionary();
 }
 
-Ref<EdgarGodotGenerator> EdgarGodotGenerator::from_resource(Ref<Resource> level) {
-    if (!resource_valid(level)) {
-        UtilityFunctions::push_error("[Edgar.GDExtension] The level resource is not a valid edgar level resource!");
-        return nullptr;
-    }
+Ref<EdgarNativeGenerator> EdgarNativeGenerator::from_resource(Ref<Resource> level) {
+    if (!resource_valid(level) || !level->has_meta("nodes") || !level->has_meta("edges") ||
+            !level->has_meta("layers")) return {};
 
-    try {
-        Dictionary nodes = level->get_meta("nodes");
-        TypedArray<Dictionary> edges = level->get_meta("edges");
-        int minimum_room_distance = level->get_meta("minimum_room_distance", 0);
-        int room_template_repeat_mode_default = level->get_meta("room_template_repeat_mode_default", 2);
-        int room_template_repeat_mode_override = level->get_meta("room_template_repeat_mode_override", -1);
-        TypedArray<PackedStringArray> raw_layers = level->get_meta("layers");
-        Dictionary cache;
-        Ref<Resource> proxy = EdgarGodot::get_proxy();
-        auto layers_size = raw_layers.size();
-        TypedArray<Dictionary> layers;
-        for (auto i = 0; i < layers_size; i++) {
-            Dictionary result;
-            PackedStringArray layer = raw_layers[i];
-            auto layer_size = layer.size();
-            for (auto j = 0; j < layer_size; j++) {
-                String name = layer[j];
+    const Variant nodes = level->get_meta("nodes");
+    const Variant edges = level->get_meta("edges");
+    const Variant paths = level->get_meta("layers");
+    const Variant distance = level->get_meta("minimum_room_distance", 0);
+    const Variant default_mode = level->get_meta("room_template_repeat_mode_default", -1);
+    const Variant override_mode = level->get_meta("room_template_repeat_mode_override", -1);
+    if (nodes.get_type() != Variant::DICTIONARY || edges.get_type() != Variant::ARRAY ||
+            paths.get_type() != Variant::ARRAY) return {};
 
-                if (cache.has(name)) {
-                    result[name] = cache[name];
-                    continue;
-                }
-
-                Dictionary lnk = get_lnk(name, proxy);
-                if (lnk.is_empty()) {
-                    continue;
-                }
-
+    const Array raw_layers = paths;
+    const Ref<Resource> proxy = EdgarNativeKernel::get_proxy();
+    Dictionary cache;
+    Array layers;
+    for (int64_t i = 0; i < raw_layers.size(); ++i) {
+        if (raw_layers[i].get_type() != Variant::PACKED_STRING_ARRAY &&
+                raw_layers[i].get_type() != Variant::ARRAY) return {};
+        const Array names = raw_layers[i];
+        Dictionary layer;
+        for (int64_t j = 0; j < names.size(); ++j) {
+            if (names[j].get_type() != Variant::STRING) return {};
+            const String name = names[j];
+            if (name.is_empty()) return {};
+            if (!cache.has(name)) {
+                const Dictionary lnk = get_lnk(name, proxy);
+                if (lnk.is_empty()) return {};
                 cache[name] = lnk;
-                result[name] = lnk;
             }
-            layers.push_back(result);
+            layer[name] = cache[name];
         }
-        
-        return cons(nodes, edges, layers, minimum_room_distance, room_template_repeat_mode_default, room_template_repeat_mode_override);
-    } catch (...) {
-        UtilityFunctions::push_error("[Edgar.GDExtension] Failed to create generator from resource");
-        return nullptr;
+        layers.push_back(layer);
+    }
+    // Keep the original numeric types until the same checks as a direct cons() call.
+    return cons(nodes, edges, layers, distance, default_mode, override_mode);
+}
+
+static int32_t EDGAR_CALL fill_result_dict(void *rooms, const char *name, int32_t pos_x, int32_t pos_y,
+        int32_t is_corridor, const char *template_name, int32_t transformation,
+        const int32_t *outline_pts, int32_t outline_size, int32_t doors_count,
+        const char *const *doors_from_rooms, const char *const *doors_to_rooms, const int32_t *doors_line_data) {
+    return interop_status([&] {
+        if (!rooms || !name || !template_name || !outline_pts || outline_size < 6 || outline_size % 2 ||
+                doors_count < 0 || doors_count > INT32_MAX / 4 ||
+                (doors_count && (!doors_from_rooms || !doors_to_rooms || !doors_line_data))) return false;
+
+        Dictionary room;
+        room["room"] = String::utf8(name);
+        room["position"] = Vector2(pos_x, pos_y);
+        room["is_corridor"] = is_corridor != 0;
+        room["template"] = String::utf8(template_name);
+        room["transformation"] = transformation;
+
+        TypedArray<Vector2> outline;
+        for (int32_t i = 0; i < outline_size; i += 2) {
+            outline.push_back(Vector2(outline_pts[i], outline_pts[i + 1]));
+        }
+        room["outline"] = outline;
+
+        Array doors;
+        for (int32_t i = 0; i < doors_count; ++i) {
+            if (!doors_from_rooms[i] || !doors_to_rooms[i]) return false;
+            Dictionary door;
+            door["from_room"] = String::utf8(doors_from_rooms[i]);
+            door["to_room"] = String::utf8(doors_to_rooms[i]);
+            const int32_t *line = doors_line_data + i * 4;
+            Dictionary door_line;
+            door_line["from"] = Vector2(line[0], line[1]);
+            door_line["to"] = Vector2(line[2], line[3]);
+            door["door_line"] = door_line;
+            doors.push_back(door);
+        }
+        room["doors"] = doors;
+        static_cast<Array *>(rooms)->push_back(room);
+        return true;
+    });
+}
+
+bool EdgarNativeGenerator::try_inject_seed(int64_t seed) {
+    return handle && seed >= INT32_MIN && seed <= INT32_MAX &&
+            edgar_inject_seed_v2(handle, static_cast<int32_t>(seed)) == 1;
+}
+
+void EdgarNativeGenerator::inject_seed(int64_t seed) {
+    if (!try_inject_seed(seed)) {
+        UtilityFunctions::push_error("[Edgar.GDExtension] Seed injection failed.");
     }
 }
 
-void fill_result_dict(Array *rooms, const char *name, int posX, int posY, bool is_corridor, const char *template_name, int transformation, int *outline_pts, int outline_size, int doors_count, const char **doors_from_rooms, const char **doors_to_rooms, int *doors_line_data) {
-    Dictionary room;
-    room["room"] = name;
-    room["position"] = Vector2(posX, posY);
-    room["is_corridor"] = is_corridor;
-    room["template"] = template_name;
-    room["transformation"] = transformation;
-
-    outline_size /= 2;
-    TypedArray<Vector2i> outline;
-    outline.resize(outline_size);
-    for (int i = 0; i < outline_size; i++)
-        outline[i] = Vector2i(outline_pts[i * 2], outline_pts[i * 2 + 1]);
-    room["outline"] = outline;
-
-    Array doors;
-    for (int i = 0; i < doors_count; i++) {
-        Dictionary door;
-        door["from_room"] = doors_from_rooms[i];
-        door["to_room"] = doors_to_rooms[i];
-
-        Dictionary door_line;
-        door_line["from"] = Vector2(doors_line_data[i * 4], doors_line_data[i * 4 + 1]);
-        door_line["to"] = Vector2(doors_line_data[i * 4 + 2], doors_line_data[i * 4 + 3]);
-        door["door_line"] = door_line;
-
-        doors.push_back(door);
-    }
-    room["doors"] = doors;
-
-    rooms->push_back(room);
-}
-
-void EdgarGodotGenerator::inject_seed(int seed) {
-    ensure_generator();
-    if (csharp_obj_handle == nullptr) {
-        UtilityFunctions::push_error("[Edgar.GDExtension] Generator is not initialized. Please provide valid nodes, edges, and layers.");
-        return;
-    }
-    csharp_obj_edgar_generator_inject_seed(csharp_obj_handle, seed);
-}
-
-Dictionary EdgarGodotGenerator::generate_layout() {
-    ensure_generator();
-    if (csharp_obj_handle == nullptr) {
-        UtilityFunctions::push_error("[Edgar.GDExtension] Generator is not initialized. Please provide valid nodes, edges, and layers.");
-        return Dictionary();
-    }
-    
-    Dictionary result;
+Dictionary EdgarNativeGenerator::generate_layout() {
     Array rooms;
-    csharp_obj_edgar_generator_generate(csharp_obj_handle, &rooms, &fill_result_dict);
+    if (!handle || edgar_generate_v2(handle, &rooms, &fill_result_dict) != 1 || rooms.is_empty()) return {};
+
+    Dictionary result;
     result["rooms"] = rooms;
     return result;
 }
 
-Dictionary EdgarGodotGenerator::generate_layout_with_seed_injection(int seed) {
-    inject_seed(seed);
-    return generate_layout();
+Dictionary EdgarNativeGenerator::generate_layout_with_seed_injection(int64_t seed) {
+    return try_inject_seed(seed) ? generate_layout() : Dictionary();
 }
 
-void EdgarGodotGenerator::_bind_methods() {
-    // p_name must be same to the func name
-    ClassDB::bind_static_method(get_class_static(), D_METHOD("cons", "nodes", "edges", "layers", "minimum_room_distance", "room_template_repeat_mode_default", "room_template_repeat_mode_override"), &EdgarGodotGenerator::cons, DEFVAL(0), DEFVAL(2), DEFVAL(-1));
-    ClassDB::bind_method(D_METHOD("inject_seed", "seed"), &EdgarGodotGenerator::inject_seed);
-    ClassDB::bind_method(D_METHOD("generate_layout"), &EdgarGodotGenerator::generate_layout);
-    ClassDB::bind_method(D_METHOD("generate_layout_with_seed_injection", "seed"), &EdgarGodotGenerator::generate_layout_with_seed_injection);
+void EdgarNativeGenerator::_bind_methods() {
+    ClassDB::bind_static_method(get_class_static(), D_METHOD("cons", "nodes", "edges", "layers",
+            "minimum_room_distance", "room_template_repeat_mode_default", "room_template_repeat_mode_override"),
+            &EdgarNativeGenerator::cons, DEFVAL(0), DEFVAL(-1), DEFVAL(-1));
+    ClassDB::bind_static_method(get_class_static(), D_METHOD("resource_valid", "resource"), &EdgarNativeGenerator::resource_valid);
+    ClassDB::bind_static_method(get_class_static(), D_METHOD("from_resource", "resource"), &EdgarNativeGenerator::from_resource);
+    ClassDB::bind_method(D_METHOD("inject_seed", "seed"), &EdgarNativeGenerator::inject_seed);
+    ClassDB::bind_method(D_METHOD("generate_layout"), &EdgarNativeGenerator::generate_layout);
+    ClassDB::bind_method(D_METHOD("generate_layout_with_seed_injection", "seed"), &EdgarNativeGenerator::generate_layout_with_seed_injection);
 }

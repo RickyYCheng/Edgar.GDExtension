@@ -1,116 +1,86 @@
 namespace Edgar.Interop.CSharp;
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void GDPrintDelegate(string str);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate long ArrayGetSizeDelegate(IntPtr array);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterLayersDelegate(IntPtr layers, IntPtr csharp_delegate);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterLayerDelegate(IntPtr layer, IntPtr csharp_delegate);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterLnkBoundaryDelegate(IntPtr lnk, IntPtr csharp_delegate);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterDoorsDelegate(IntPtr lnk, IntPtr csharp_delegate);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterDoorDelegate(IntPtr door, IntPtr csharp_delegate);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterNodesDelegate(IntPtr nodes, IntPtr csharp_delegate);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterEdgesDelegate(IntPtr edges, IntPtr csharp_delegate);
-
-[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-public delegate void IterTransformationsDelegate(IntPtr lnk, IntPtr csharp_delegate);
-
-public static partial class GlobalHelper
+// Borrowed from the extension between scene initialization and termination.
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeCallbacks
 {
-    public static GDPrintDelegate GDPrint { get; private set; }
-    public static ArrayGetSizeDelegate ArrayGetSize { get; private set; }
-    public static IterLayersDelegate IterLayers { get; private set; }
-    public static IterLayerDelegate IterLayer { get; private set; }
-    public static IterLnkBoundaryDelegate IterLnkBoundary { get; private set; }
-    public static IterDoorsDelegate IterDoors { get; private set; }
-    public static IterDoorDelegate IterDoor { get; private set; }
-    public static IterNodesDelegate IterNodes { get; private set; }
-    public static IterEdgesDelegate IterEdges { get; private set; }
-    public static IterTransformationsDelegate IterTransformations { get; private set; }
+    public delegate* unmanaged[Cdecl]<byte*, void> Print;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Layers;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Layer;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Boundary;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Doors;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Door;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Nodes;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Edges;
+    public delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> Transformations;
 }
 
-public static unsafe partial class GlobalHelper
+public static unsafe class GlobalHelper
 {
+    internal static NativeCallbacks* Callbacks { get; private set; }
 
-    [UnmanagedCallersOnly(EntryPoint = nameof(csharp_init_global))]
-    public static void csharp_init_global(
-        IntPtr gdprint,
-        IntPtr arrayGetSize,
-        IntPtr iterLayers,
-        IntPtr iterLayer,
-        IntPtr iterLnkBoundary,
-        IntPtr iterDoors,
-        IntPtr iterDoor,
-        IntPtr iterNodes,
-        IntPtr iterEdges,
-        IntPtr iterTransformations
-    )
+    [UnmanagedCallersOnly(EntryPoint = nameof(edgar_set_callbacks_v2), CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void edgar_set_callbacks_v2(IntPtr callbacks) => Callbacks = (NativeCallbacks*)callbacks;
+
+    [UnmanagedCallersOnly(EntryPoint = nameof(edgar_free_v2), CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void edgar_free_v2(IntPtr handle)
     {
         try
         {
-            GDPrint = Marshal.GetDelegateForFunctionPointer<GDPrintDelegate>(gdprint);
-            ArrayGetSize = Marshal.GetDelegateForFunctionPointer<ArrayGetSizeDelegate>(arrayGetSize);
-            IterLayers = Marshal.GetDelegateForFunctionPointer<IterLayersDelegate>(iterLayers);
-            IterLayer = Marshal.GetDelegateForFunctionPointer<IterLayerDelegate>(iterLayer);
-            IterLnkBoundary = Marshal.GetDelegateForFunctionPointer<IterLnkBoundaryDelegate>(iterLnkBoundary);
-            IterDoors = Marshal.GetDelegateForFunctionPointer<IterDoorsDelegate>(iterDoors);
-            IterDoor = Marshal.GetDelegateForFunctionPointer<IterDoorDelegate>(iterDoor);
-            IterNodes = Marshal.GetDelegateForFunctionPointer<IterNodesDelegate>(iterNodes);
-            IterEdges = Marshal.GetDelegateForFunctionPointer<IterEdgesDelegate>(iterEdges);
-            IterTransformations = Marshal.GetDelegateForFunctionPointer<IterTransformationsDelegate>(iterTransformations);
+            if (handle != IntPtr.Zero) GCHandle.FromIntPtr(handle).Free();
         }
         catch (Exception ex)
         {
-            try { GDPrint?.Invoke($"[Edgar.GDExtension] csharp_init_global failed: {ex.Message}"); } catch { }
+            Report(ex);
         }
     }
-}
 
-public static partial class GlobalHelper 
-{
-    [UnmanagedCallersOnly(EntryPoint = nameof(csharp_obj_free))]
-    public static void csharp_obj_free(IntPtr obj_handle_Ptr)
+    internal static void Iterate<T>(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> iterate,
+        IntPtr source, T visitor) where T : Delegate
     {
         try
         {
-            if (obj_handle_Ptr == IntPtr.Zero) return;
-            var handle = GCHandle.FromIntPtr(obj_handle_Ptr);
-            handle.Free();
+            if (iterate == null || source == IntPtr.Zero ||
+                iterate(source, Marshal.GetFunctionPointerForDelegate(visitor)) != 1)
+                throw new ArgumentException($"Failed to read {typeof(T).Name}.");
         }
-        catch (Exception ex)
+        finally
         {
-            try { GDPrint?.Invoke($"[Edgar.GDExtension] csharp_obj_free failed: {ex.Message}"); } catch { }
+            GC.KeepAlive(visitor);
         }
     }
-    
-    [UnmanagedCallersOnly(EntryPoint = nameof(csharp_gc_collect))]
-    public static void csharp_gc_collect()
+
+    // Reverse callbacks must return a status before an exception can reach C++.
+    internal static int Visit(Action action)
     {
         try
         {
-            GC.Collect();
+            action();
+            return 1;
         }
         catch (Exception ex)
         {
-            try { GDPrint?.Invoke($"[Edgar.GDExtension] csharp_gc_collect failed: {ex.Message}"); } catch { }
+            Report(ex);
+            return 0;
+        }
+    }
+
+    internal static void Report(Exception error)
+    {
+        try
+        {
+            if (Callbacks == null || Callbacks->Print == null) return;
+            fixed (byte* message = Encoding.UTF8.GetBytes($"[Edgar.GDExtension] {error.Message}\0"))
+                Callbacks->Print(message);
+        }
+        catch (Exception)
+        {
+            // Diagnostics must not throw across an unmanaged boundary either.
         }
     }
 }

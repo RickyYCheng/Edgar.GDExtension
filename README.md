@@ -3,13 +3,21 @@
 Edgar.GDExtension is the Godot-Cpp binding library for [Edgar-Dotnet](https://github.com/OndrejNepozitek/Edgar-DotNet), implemented via C# Native Aot technology. It aims to provide Edgar usage opportunities for non-Godot-CSharp users.
 
 Please note the following:
-- This library serves as a non-C# kernel for [Edgar.Godot](https://github.com/RickyYCheng/Edgar.Godot.git), designed to provide [Edgar](https://github.com/OndrejNepozitek/Edgar-DotNet) APIs for pure GDScript users (non-C#/.NET environments) while maintaining full compatibility with the C# APIs in [Edgar.Godot](https://github.com/RickyYCheng/Edgar.Godot.git). This allows seamless kernel replacement within [Edgar.Godot](https://github.com/RickyYCheng/Edgar.Godot.git) if needed.
+- This is a self-built native backend for [Edgar.Godot](https://github.com/RickyYCheng/Edgar.Godot.git), not a third plugin package. Installing the `.gdextension` alone does not switch the GDScript or Managed ZIP to Native.
 
-- To use this library, you must compile it for your target platform, and the .NET SDK is required during compilation.
+- Build for your Godot version, target platform, architecture and configuration. Compilation requires the .NET SDK.
 
 - All strings are handled in UTF-8 encoding.
 
-## Example
+## Using the Edgar.Godot API
+
+Install the `.gdextension` and matching libraries. With Godot closed, follow the [Native integration instructions](https://github.com/RickyYCheng/Edgar.Godot/blob/dev/packaging/README.md#native) in your **local consumer project only**. Start from the GDScript ZIP, omit `kernel/edgar.gdscript/` and `kernel/edgar_gdscript_generator.gd` with its `.uid`, and replace the contents of `kernel/edgar_binding.gd` with `packaging/native.gd.in` from Edgar.Godot. Keep `edgar_binding.gd.uid` and leave the source checkout unchanged.
+
+After reimport, use the shared GDScript API: `var generator := EdgarGodotGenerator.cons(nodes, edges, layers)`. Check `generator != null and generator.get_backend() == &"native"` before generating. The optional seventh argument `&"native"` only asserts the installed kernel ID; it cannot select or switch kernels.
+
+## Standalone native backend example
+
+This repository provides only the native backend. `EdgarNativeKernel` and `EdgarNativeGenerator` are internal ClassDB registrations, not global GDScript identifiers. The standalone example below uses `ClassDB.class_call_static`. The three-argument factory uses distance `0` and leaves both repeat policies unspecified (`-1`). An explicit override takes precedence over a node's `repeat_mode`, which takes precedence over the default.
 
 ```gdscript
 extends Node
@@ -61,7 +69,13 @@ func _ready() -> void:
 			} 
 		}
 	]
-	var generator := EdgarGodotGenerator.cons(nodes, edges, layers)
-	var layout := generator.generate_layout()
+	var generator: Variant = ClassDB.class_call_static(&"EdgarNativeGenerator", &"cons", nodes, edges, layers)
+	if generator == null:
+		push_error("Native generator creation failed")
+		return
+	var layout: Dictionary = generator.generate_layout()
+	if layout.is_empty():
+		push_error("Native layout generation failed")
+		return
 	print(layout)
 ```
