@@ -11,7 +11,7 @@ Please note the following:
 
 ## Using the Edgar.Godot API
 
-Install the `.gdextension` and matching libraries. With Godot closed, follow the [Native integration instructions](https://github.com/RickyYCheng/Edgar.Godot/blob/dev/packaging/README.md#native) in your **local consumer project only**. Start from the GDScript ZIP, omit `kernel/edgar.gdscript/` and `kernel/edgar_gdscript_generator.gd` with its `.uid`, and replace the contents of `kernel/edgar_binding.gd` with `packaging/native.gd.in` from Edgar.Godot. Keep `edgar_binding.gd.uid` and leave the source checkout unchanged.
+Install the `.gdextension` and matching libraries. With Godot closed, follow the [Native integration instructions](https://github.com/RickyYCheng/Edgar.Godot/blob/main/packaging/README.md#native) in your **local consumer project only**. Start from the GDScript ZIP, omit `kernel/edgar.gdscript/` and `kernel/edgar_gdscript_generator.gd` with its `.uid`, and replace the contents of `kernel/edgar_binding.gd` with `packaging/native.gd.in` from Edgar.Godot. Keep `edgar_binding.gd.uid` and leave the source checkout unchanged.
 
 After reimport, use the shared GDScript API: `var generator := EdgarGodotGenerator.cons(nodes, edges, layers)`. Check `generator != null and generator.get_backend() == &"native"` before generating. The optional seventh argument `&"native"` only asserts the installed kernel ID; it cannot select or switch kernels.
 
