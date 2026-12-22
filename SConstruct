@@ -22,8 +22,10 @@ if platform == "macos":
 extension = env.SharedLibrary(name + env["SHLIBSUFFIX"], bindings + core)
 Default(extension)
 
-# A native test for the limit-room geometry, independent of the engine.
+# Exercise the vendored C++ core without starting Godot.
 parts = env.SharedObject(["third_party/edgar/src/core/geometry.cpp",
                           "third_party/edgar/src/core/partitioning.cpp"])
 geometry = env.Program("bin/geometry", ["tests/geometry.cpp"] + parts, LIBS=[])
 Alias("geometry", geometry)
+generator = env.Program("bin/generator", ["tests/generator.cpp"] + env.SharedObject(core), LIBS=[])
+Alias("core_tests", [geometry, generator])

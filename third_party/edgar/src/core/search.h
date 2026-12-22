@@ -21,7 +21,7 @@ class Search {
     bool stopped_ = false;
     bool repeatFailure_ = false;
     bool initialized_ = false;
-    size_t edge_ = 0;
+    size_t edge_ = 0, corridor_ = 0;
     bool Stop();
     bool Tick();
     void Notify(const State& state, bool valid);

@@ -144,6 +144,9 @@ Ref<EdgarNativeGenerator> EdgarNativeGenerator::cons(Variant raw_nodes, Variant 
         Edgar::GraphBasedGeneratorConfiguration<std::string> options;
         // Bound synchronous work by iterations so seed replay is independent of CPU speed.
         options.EarlyStopIfIterationsExceeded = 12000;
+        // A short failed chain can restart many times before reaching the
+        // reference's total perturbation limit.
+        options.MaxRestarts = *options.EarlyStopIfIterationsExceeded;
         options.UseSampleOrder = true;
         Ref<EdgarNativeGenerator> self;
         self.instantiate();

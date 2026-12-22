@@ -119,12 +119,25 @@ void Model::BuildLinks() {
         connect(e.From, e.To, Link::Direct, directed);
         connect(e.To, e.From, Link::Direct, directed);
     }
+    // Links use a corridor only to look up its configuration space. Share that
+    // lookup for identical ordered shapes. The graph retains the actual room IDs.
+    std::map<std::vector<int>, int> representatives;
     for (int i : graph.Vertices)
         if (rooms[i].corridor) {
-            auto& ends = rooms[i].neighbors;
-            connect(ends[0], ends[1], i, basic);
-            connect(ends[1], ends[0], i, basic);
+            int group = representatives.try_emplace(rooms[i].shapes, i).first->second;
+            const auto& ends = rooms[i].neighbors;
+            connect(ends[0], ends[1], group, basic);
+            connect(ends[1], ends[0], group, basic);
         }
+    if (options.UseSampleOrder) {
+        // The reference's collapsed graph inserts all corridor edges first.
+        // Preserve that order before shuffling a room's placement constraints.
+        for (int i : basic.Vertices) {
+            auto& neighbors = rooms[i].neighbors;
+            std::stable_partition(neighbors.begin(), neighbors.end(),
+                                  [&](int j) { return links[i][j].corridor >= 0; });
+        }
+    }
 }
 
 void Model::BuildChains(bool recursive) {

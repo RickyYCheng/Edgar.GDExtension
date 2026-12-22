@@ -81,6 +81,10 @@ bool Search::Tick() {
     if (Stop())
         return false;
     if (run_.Iterations >= model_.options.EarlyStopIfIterationsExceeded.value_or(100000)) {
+        // The reference stops after observing the first over-budget perturbation.
+        // The default solver checks its limit before performing work.
+        if (model_.options.UseSampleOrder && run_.Iterations < INT32_MAX)
+            ++run_.Iterations;
         run_.Status = GenerationStatus::IterationLimit;
         stopped_ = true;
         return false;
@@ -89,6 +93,10 @@ bool Search::Tick() {
     return true;
 }
 void Search::Notify(const State& state, bool valid) {
+    // Sampled searches count perturbations: a greedy placement before and
+    // after opening its corridors, or a single simulated annealing trial.
+    if (!valid && model_.options.UseSampleOrder)
+        Tick();
     const auto& callback = valid ? hooks_.PartialValid : hooks_.Perturbed;
     if (callback) {
         // Inspection must not advance the search's random stream.
@@ -206,7 +214,9 @@ struct Search::Frame {
                 return Action::Continue;
             }
             generated.push_back(complete);
-            search.Notify(complete, true);
+            search.Notify(complete, !(model.options.UseSampleOrder && greedyOnly));
+            if (search.stopped_)
+                return Action::Continue;
             Event(AnnealingEvent::LayoutGenerated);
             previous = search.run_.Iterations;
             trialsSinceSuccess = 0;
@@ -215,7 +225,7 @@ struct Search::Frame {
         }
         int v = corridors[depth];
         if (depth == halls.size()) {
-            if (!search.Tick())
+            if (!model.options.UseSampleOrder && !search.Tick())
                 return Action::Continue;
             halls.emplace_back();
             halls.back().shapes = search.ShuffledShapes(complete, v);
@@ -265,11 +275,12 @@ struct Search::Frame {
                 break;
             case Phase::Insert:
                 if (insertion == movable.size()) {
-                    search.Notify(current, false);
+                    if (!model.options.UseSampleOrder || greedyOnly)
+                        search.Notify(current, false);
                     phase = Phase::Evaluate;
                     break;
                 }
-                if (!search.Tick())
+                if (!model.options.UseSampleOrder && !search.Tick())
                     break;
                 node = movable[insertion++];
                 shapes = search.ShuffledShapes(current, node);
@@ -367,7 +378,7 @@ struct Search::Frame {
                     phase = Phase::Cycle;
                     break;
                 }
-                if (!search.Tick())
+                if (!model.options.UseSampleOrder && !search.Tick())
                     break;
                 ++trialsSinceSuccess;
                 Placement proposed;
@@ -426,6 +437,13 @@ bool Search::Next(IndexedLayout& result) {
     }
     if (edge_ < model_.graph.Edges.size())
         return !model_.CanConnect(model_.graph.Edges[edge_++]);
+    // Direct edges alone do not prove that a hallway can serve both ends.
+    // Check one collapsed edge per advance so the time budget can still yield.
+    while (model_.options.UseSampleOrder && corridor_ < model_.rooms.size()) {
+        const auto& room = model_.rooms[corridor_++];
+        if (room.corridor)
+            return !model_.CanConnect({room.neighbors[0], room.neighbors[1]});
+    }
     if (stack_.empty()) {
         if (!run_.Restarts && model_.options.ThrowIfRepeatModeNotSatisfied) {
             for (int node : model_.graph.Vertices)

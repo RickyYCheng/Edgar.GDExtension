@@ -309,7 +309,15 @@ func _stop_conditions() -> void:
 		_check(generator.is_generating(), "per-step time budget yields")
 		slice = generator.step_generation(0x7fffffff, 0)
 	_check_step(slice, "iteration_limit")
-	_check(slice.iterations == 12000 and not generator.is_generating(), "total search limit")
+	_check(slice.iterations == 12001 and not generator.is_generating(), "total search limit")
+
+	_check(generator.begin_generation(1), "restart at iteration limit")
+	var boundary: Dictionary = generator.step_generation(12000, 0)
+	_check_step(boundary, "running")
+	_check(boundary.iterations == 12000, "inclusive slice budget")
+	var excess: Dictionary = generator.step_generation(1, 0)
+	_check_step(excess, "iteration_limit")
+	_check(excess.iterations == 12001, "first excess perturbation ends search")
 
 	var incompatible := _link(4)
 	incompatible.doors.resize(1)
@@ -318,13 +326,25 @@ func _stop_conditions() -> void:
 	_check_step(generator.step_generation(), "no_solution")
 	_check(not generator.is_generating(), "incompatible doors end the search")
 
-	# The third accumulated translation exceeds signed grid coordinates.
-	var large := {"0": NODES.A, "1": NODES.A, "2": NODES.A, "3": NODES.A}
-	generator = _make(large, edges.slice(0, 3), [{"wide": _link(1 << 30)}])
+	# Both rooms can attach separately, but a single opening cannot serve both.
+	generator = _make(NODES, EDGES, [{"room": _link(4)}, {"dead_end": incompatible}])
+	_check(generator.begin_generation(1), "begin single-opening corridor")
+	var blocked: Dictionary = generator.step_generation(1, 0)
+	_check_step(blocked, "no_solution")
+	_check(blocked.iterations == 0, "reject an unusable corridor before searching")
+
+	# Finish one greedy chain before the next overflows the coordinate range.
+	nodes.clear()
+	edges.clear()
+	for id in 12:
+		nodes[str(id)] = {"edgar_layer": int(id >= 8), "is_corridor_room": false}
+		if id:
+			edges.append({"from_node": str(id - 1), "to_node": str(id)})
+	generator = _make(nodes, edges, [{"room": _link(3)}, {"wide": _link(1 << 30)}])
 	_check(generator.begin_generation(1), "begin a search with extreme coordinates")
 	var failed: Dictionary = generator.step_generation(64, 0)
 	_check_step(failed, "error")
-	_check(failed.iterations > 0 and not failed.error.is_empty(), "exception preserves progress")
+	_check(failed.iterations == 2 and not failed.error.is_empty(), "exception preserves progress")
 	_check(not generator.is_generating() and generator.begin_generation(2), "failure releases the search")
 	generator.cancel_generation()
 

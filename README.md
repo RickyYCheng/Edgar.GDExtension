@@ -41,7 +41,7 @@ func build_layout(generator: RefCounted) -> Dictionary:
     return result.layout
 ```
 
-`step_generation(64, 2)` defaults to 64 iterations and a cooperative 2 ms budget. Use 0 ms to limit only iterations. An invalid budget returns `invalid_budget` without advancing. Each result reports `status`, cumulative `iterations`, active `elapsed_ms` and any `error`. Only `success` includes rooms.
+`step_generation(64, 2)` defaults to 64 iterations and a cooperative 2 ms budget. Use 0 ms to limit only iterations. The total search limit is 12,000 perturbations. The first excess attempt returns `iteration_limit` at 12,001. An invalid budget returns `invalid_budget` without advancing. Each result reports `status`, cumulative `iterations`, active `elapsed_ms` and any `error`. Only `success` includes rooms.
 
 While `is_generating()` is true, a second start, reseeding and synchronous generation are blocked. `cancel_generation()` releases the search immediately. The next step reports `cancelled` once, then `idle`. A new search discards the pending cancellation.
 
@@ -56,10 +56,11 @@ Use the same engine, kernel build and ordered graph data on peers that regenerat
 ```sh
 godot --headless --path game --import
 godot --headless --path game --script res://tests/run.gd
-scons geometry
+scons core_tests
 ./bin/geometry
+./bin/generator
 ```
 
-To compare complete layouts with the GDScript kernel, keep both kernels and the examples in an imported Edgar.Godot 0.7 checkout. Run `godot --headless --path <checkout> --script <absolute-path-to-tests/parity.gd> -- 32`.
+To compare example layouts and mixed corridor seed streams, keep both kernels and the examples in an imported Edgar.Godot 0.7 checkout. Run `godot --headless --path <checkout> --script <absolute-path-to-tests/parity.gd> -- 32`.
 
-The [MIT-licensed C++ core](third_party/edgar/LICENSE) comes from [edgar.defold at f0917e2](https://github.com/RickyYCheng/edgar.defold/tree/f0917e29dd26d2846a09e5a10bfcd86b74ef0799). Local changes support limit outlines, injectable random streams, Godot’s seeded placement order and progress reporting on exceptions.
+The [MIT-licensed C++ core](third_party/edgar/LICENSE) comes from [edgar.defold at f0917e2](https://github.com/RickyYCheng/edgar.defold/tree/f0917e29dd26d2846a09e5a10bfcd86b74ef0799). Local changes support limit outlines, shared corridor spaces, injectable random streams, Godot’s seeded placement order and progress reporting on exceptions.

@@ -57,6 +57,23 @@ void check_limit_room() {
     }
 }
 
+void check_clipped_directions() {
+    using Line = Edgar::OrthogonalLineGrid2D;
+    using Intersection = Edgar::OrthogonalLineIntersection;
+    for (Point step : Ring{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+        const Line side({}, step * 3);
+        const Line middle(step, step * 2);
+        const auto pieces = Intersection::RemoveIntersections({middle, side});
+        check(pieces.size() == 3, "Clipped endpoints missing");
+        check(pieces[1].From == side.GetNormalized().From && pieces[2].From == side.GetNormalized().To,
+              "Clipping changed sample order");
+        for (size_t i = 1; i < pieces.size(); ++i) {
+            check(pieces[i].Length == 0 && pieces[i].GetDirection() == side.GetDirection(),
+                  "Singleton lost the original wall direction");
+        }
+    }
+}
+
 void check_invalid_outlines() {
     invalid({{0, 0}, {0, 2}, {2, 2}, {2, 0}, {0, 0}}); // Explicit close.
     invalid({{0, 0}, {0, 4}, {4, 4}, {4, 1}, {-1, 1}, {-1, 0}}); // Crossing.
@@ -72,9 +89,10 @@ int main() {
     try {
         check_limit_room();
         check_invalid_outlines();
+        check_clipped_directions();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;
     }
-    std::cout << "Limit room geometry passed all 80 transformed outlines and negative controls.\n";
+    std::cout << "Geometry passed 80 transformed outlines, negative controls and clipped directions.\n";
 }

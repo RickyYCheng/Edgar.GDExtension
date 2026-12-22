@@ -4,15 +4,23 @@
 namespace Edgar::detail {
 namespace {
 struct DoorChoice {
-    const ConfigurationSpaceSourceGrid2D* source;
+    const DoorLineGrid2D *entry, *exit;
     int lo, hi;
     size_t Count() const { return size_t(hi - lo) + 1; }
+    DoorChoice At(size_t index, bool reverse) const {
+        int n = reverse ? hi - int(index) : lo + int(index);
+        return {entry, exit, n, n};
+    }
 };
 using Choices = std::vector<DoorChoice>;
 
 // If the two start ranges have lengths a and b, translation index k permits
 // max(0,k-b)..min(a,k) on the fixed side. Keep intervals even for long walls.
-Choices Available(Model& model, const State& state, int fixed, int moving) {
+Choices Available(Model& model, const State& state, int fixed, int moving, bool reverse = false) {
+    // Enumerate sources in the input edge's order, while keeping both
+    // corridor choices in corridor coordinates for WithExit().
+    if (reverse)
+        std::swap(fixed, moving);
     auto a = state[fixed], b = state[moving];
     const auto& space = model.GetSpace(moving, b.shape, fixed, a.shape);
     Choices choices;
@@ -20,10 +28,12 @@ Choices Available(Model& model, const State& state, int fixed, int moving) {
         int k = source.ConfigurationSpaceLine.Contains(b.position - a.position);
         if (k < 0)
             continue;
-        int lo = std::max(0, k - source.OtherDoorLine.Line.Length);
-        int hi = std::min(source.DoorLine.Line.Length, k);
+        const auto& entry = reverse ? source.OtherDoorLine : source.DoorLine;
+        const auto& exit = reverse ? source.DoorLine : source.OtherDoorLine;
+        int lo = std::max(0, k - exit.Line.Length);
+        int hi = std::min(entry.Line.Length, k);
         if (hi >= lo)
-            choices.push_back({&source, lo, hi});
+            choices.push_back({&entry, &exit, lo, hi});
     }
     return choices;
 }
@@ -33,11 +43,11 @@ Choices Available(Model& model, const State& state, int fixed, int moving) {
 Choices WithExit(const Choices& entry, const Choices& exits) {
     Choices result;
     for (auto a : entry) {
-        const auto& door = a.source->DoorLine;
+        const auto& door = *a.entry;
         std::optional<V> blocked;
         bool all = false;
         for (auto b : exits) {
-            const auto& exit = b.source->DoorLine;
+            const auto& exit = *b.entry;
             if (door == exit)
                 continue;
             if (door.Length || exit.Length || b.lo != b.hi) {
@@ -59,17 +69,29 @@ Choices WithExit(const Choices& entry, const Choices& exits) {
                 result.push_back(a);
             else {
                 if (n > a.lo)
-                    result.push_back({a.source, a.lo, n - 1});
+                    result.push_back({a.entry, a.exit, a.lo, n - 1});
                 if (n < a.hi)
-                    result.push_back({a.source, n + 1, a.hi});
+                    result.push_back({a.entry, a.exit, n + 1, a.hi});
             }
         }
     }
     return result;
 }
 
-DoorChoice Select(const Choices& choices, Random& random, bool reverse) {
+DoorChoice Select(const Choices& choices, Random& random, bool reverse, bool sampleOrder) {
     size_t total = 0;
+    if (sampleOrder && choices.size() > 1) {
+        // The reference makes a reservoir draw for each compatible range.
+        // A single uniform draw has the same distribution but a different stream.
+        DoorChoice selected{};
+        for (auto c : choices) {
+            total += c.Count();
+            size_t index = random.Index(total);
+            if (index < c.Count())
+                selected = c.At(index, reverse);
+        }
+        return selected;
+    }
     for (const auto& c : choices)
         total += c.Count();
     if (!total)
@@ -80,8 +102,7 @@ DoorChoice Select(const Choices& choices, Random& random, bool reverse) {
             index -= c.Count();
             continue;
         }
-        int n = reverse ? c.hi - int(index) : c.lo + int(index);
-        return {c.source, n, n};
+        return c.At(index, reverse);
     }
     throw std::logic_error("Invalid door choice");
 }
@@ -126,7 +147,7 @@ IndexedLayout Model::Convert(const State& state, bool addDoors, Random& random) 
         bool reverse = rooms[b].corridor;
         if (reverse)
             std::swap(a, b);
-        auto choices = Available(*this, state, a, b);
+        auto choices = Available(*this, state, a, b, reverse && options.UseSampleOrder);
         if (rooms[a].corridor) {
             const auto& ends = rooms[a].neighbors;
             int other = ends[0] == b ? ends[1] : ends[0];
@@ -135,11 +156,11 @@ IndexedLayout Model::Convert(const State& state, bool addDoors, Random& random) 
             else if (state[other])
                 choices = WithExit(choices, Available(*this, state, a, other));
         }
-        auto selected = Select(choices, random, reverse);
+        auto selected = Select(choices, random, reverse, options.UseSampleOrder);
         if (rooms[a].corridor)
             used[a] = selected;
-        const auto& entry = selected.source->DoorLine;
-        const auto& exit = selected.source->OtherDoorLine;
+        const auto& entry = *selected.entry;
+        const auto& exit = *selected.exit;
         V start = entry.Line.GetNthPoint(selected.lo) + state[a].position;
         V end = start + entry.Line.GetDirectionVector() * entry.Length;
         auto& roomA = result[index[a]];

@@ -318,7 +318,12 @@ std::vector<Line> OrthogonalLineIntersection::RemoveIntersections(const Lines& l
         if (hits.empty())
             result.push_back(l);
         else {
+            // Keep the reference's coordinate order. A singleton needs the
+            // original facing because both endpoints are identical.
             auto pieces = PartitionByIntersection(l.GetNormalized(), hits);
+            for (auto& piece : pieces)
+                if (piece.Length == 0)
+                    piece = Line(piece.From, piece.To, l.GetDirection());
             result.insert(result.end(), pieces.begin(), pieces.end());
         }
     }
