@@ -54,7 +54,8 @@ func _compare(native: EdgarGodotGenerator, level: Resource, value: int, label: S
 			level.get_meta("minimum_room_distance", 0), level.get_meta("room_template_repeat_mode_default", -1),
 			level.get_meta("room_template_repeat_mode_override", -1))
 	var actual := native.generate_layout_with_seed_injection(value)
-	if not reference or actual.is_empty() or actual != native._layout(reference.generate_layout_with_seed_injection(value)) \
+	var expected := native._layout(reference.generate_layout_with_seed_injection(value)) if reference else {}
+	if actual.is_empty() or actual != expected or var_to_bytes(actual) != var_to_bytes(expected) \
 			or actual != native.generate_layout_with_seed_injection(value):
 		failures += 1
 		printerr("Layout mismatch at ", label, ", seed ", value)
@@ -91,7 +92,7 @@ func _mixed_stream(samples: int, four_sides: bool) -> void:
 			for layout: Dictionary in [actual, expected]:
 				for room in layout.get("rooms", []):
 					room.outline = PackedVector2Array(room.outline)
-			if actual.get("rooms", []).size() != 6 or actual != expected:
+			if actual.get("rooms", []).size() != 6 or actual != expected or var_to_bytes(actual) != var_to_bytes(expected):
 				printerr("Mixed graph stream mismatch, seed ", value, ", four sides ", four_sides)
 				failures += 1
 				break

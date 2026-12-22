@@ -75,6 +75,17 @@ func _contract() -> void:
 	_check(methods.is_empty(), "required factory and instance methods")
 	var generator: Variant = ClassDB.class_call_static(GENERATOR, &"cons", NODES, EDGES, _layers())
 	_check(generator != null and generator.get_class() == GENERATOR, "three-argument factory")
+	if generator == null:
+		return
+	var layout: Dictionary = generator.generate_layout_with_seed_injection(42)
+	_check(_paired(layout), "contract layout")
+	if layout.is_empty():
+		return
+	var room: Dictionary = layout.rooms[0]
+	_check(layout.rooms.get_typed_builtin() == TYPE_DICTIONARY and room.doors.get_typed_builtin() == TYPE_DICTIONARY,
+			"room and door arrays preserve their element type")
+	_check(room.keys() == ["room", "position", "outline", "is_corridor", "transformation", "doors", "template"],
+			"stable field order for Variant serialization")
 
 
 func _paired(layout: Dictionary) -> bool:

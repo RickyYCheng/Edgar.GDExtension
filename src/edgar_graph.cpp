@@ -202,20 +202,21 @@ Dictionary encode_layout(const Edgar::LayoutGrid2D<std::string> &layout) {
     if (!layout) {
         return {};
     }
-    Array rooms;
+    // Match the typed arrays and insertion order used by the other Godot
+    // adapters so the same layout serializes to the same Variant bytes.
+    TypedArray<Dictionary> rooms;
     for (const auto &source : layout.Rooms) {
         Dictionary room;
         room["room"] = to_string(source.Room);
         room["position"] = to_vector(source.Position);
-        room["is_corridor"] = source.IsCorridor;
-        room["template"] = to_string(source.RoomTemplate.Name);
-        room["transformation"] = static_cast<int>(source.Transformation);
         TypedArray<Vector2> outline;
         for (const auto point : source.Outline.GetPoints()) {
             outline.push_back(to_vector(point));
         }
         room["outline"] = outline;
-        Array doors;
+        room["is_corridor"] = source.IsCorridor;
+        room["transformation"] = static_cast<int>(source.Transformation);
+        TypedArray<Dictionary> doors;
         for (const auto &connection : source.Doors) {
             Dictionary line;
             line["from"] = to_vector(connection.DoorLine.From);
@@ -227,6 +228,7 @@ Dictionary encode_layout(const Edgar::LayoutGrid2D<std::string> &layout) {
             doors.push_back(door);
         }
         room["doors"] = doors;
+        room["template"] = to_string(source.RoomTemplate.Name);
         rooms.push_back(room);
     }
     Dictionary result;
