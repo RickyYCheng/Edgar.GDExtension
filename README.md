@@ -1,81 +1,46 @@
 # Edgar.GDExtension
 
-Edgar.GDExtension is the Godot-Cpp binding library for [Edgar-Dotnet](https://github.com/OndrejNepozitek/Edgar-DotNet), implemented via C# Native Aot technology. It aims to provide Edgar usage opportunities for non-Godot-CSharp users.
+A C++17 graph-based room generator for Godot 4. Use it directly through ClassDB or as the native kernel for [Edgar.Godot](https://github.com/RickyYCheng/Edgar.Godot). The solver and its state live inside the extension.
 
-Please note the following:
-- This is a self-built native backend for [Edgar.Godot](https://github.com/RickyYCheng/Edgar.Godot.git), not a third plugin package. Installing the `.gdextension` alone does not switch the GDScript or Managed ZIP to Native.
+## Build
 
-- Build for your Godot version, target platform, architecture and configuration. Compilation requires the .NET SDK.
+Install Python 3, SCons 4 and a C++17 compiler for your target. The pinned [godot-cpp](https://github.com/godotengine/godot-cpp/tree/godot-4.3-stable) submodule targets the Godot 4.3 ABI. The tests run on Godot 4.8.
 
-- All strings are handled in UTF-8 encoding.
+```sh
+git submodule update --init godot-cpp
+scons target=template_debug
+scons target=template_release
+```
 
-## Using the Edgar.Godot API
+SCons detects the host platform and architecture. To target another system, pass its `platform` and `arch` options with the appropriate toolchain. See the [library selectors](game/edgar.godot.gdextension/edgar.godot.gdextension) for supported paths. The editor loads the debug library. Release exports use the release library.
 
-Install the `.gdextension` and matching libraries. With Godot closed, follow the [Native integration instructions](https://github.com/RickyYCheng/Edgar.Godot/blob/main/packaging/README.md#native) in your **local consumer project only**. Start from the GDScript ZIP, omit `kernel/edgar.gdscript/` and `kernel/edgar_gdscript_generator.gd` with its `.uid`, and replace the contents of `kernel/edgar_binding.gd` with `packaging/native.gd.in` from Edgar.Godot. Keep `edgar_binding.gd.uid` and leave the source checkout unchanged.
+## Standalone
 
-After reimport, use the shared GDScript API: `var generator := EdgarGodotGenerator.cons(nodes, edges, layers)`. Check `generator != null and generator.get_backend() == &"native"` before generating. The optional seventh argument `&"native"` only asserts the installed kernel ID; it cannot select or switch kernels.
-
-## Standalone native backend example
-
-This repository provides only the native backend. `EdgarNativeKernel` and `EdgarNativeGenerator` are internal ClassDB registrations, not global GDScript identifiers. The standalone example below uses `ClassDB.class_call_static`. The three-argument factory uses distance `0` and leaves both repeat policies unspecified (`-1`). An explicit override takes precedence over a node's `repeat_mode`, which takes precedence over the default.
+Copy the descriptor and matching libraries from `game/edgar.godot.gdextension/` into your project, preserving the `bin/` subdirectory. [The example](game/main.gd) joins two rooms with a hallway.
 
 ```gdscript
-extends Node
-
-func _ready() -> void:
-	var nodes : Dictionary = { 
-		"_GraphNode_00000": { 
-			"edgar_layer": 1, 
-			"is_corridor_room": false, 
-			"position_offset": Vector2(400.0, 280.0) 
-		}, 
-		"_GraphNode_00001": { 
-			"edgar_layer": 0, 
-			"is_corridor_room": false, 
-			"position_offset": Vector2(80.0, 100.0) 
-		}, 
-		"_GraphNode_28080": { 
-			"edgar_layer": 0, 
-			"is_corridor_room": false, 
-			"position_offset": Vector2(400.0, 100.0) 
-		}, 
-		"_GraphNode_28096": { 
-			"edgar_layer": 0, 
-			"is_corridor_room": false, 
-			"position_offset": Vector2(740.0, 100.0)
-		} 
-	}
-	var edges : Array[Dictionary] = [
-		{ "from_node": "_GraphNode_00001", "to_node": "_GraphNode_28080" }, 
-		{ "from_node": "_GraphNode_28080", "to_node": "_GraphNode_28096" }, 
-		{ "from_node": "_GraphNode_00001", "to_node": "_GraphNode_00000" }
-	]
-	var layers : Array[Dictionary] = [
-		{ 
-			"res://assets/basic.tmj": { 
-				"boundary": [Vector2(0.0, 256.0), Vector2(0.0, 0.0), Vector2(256.0, 0.0), Vector2(256.0, 256.0)], 
-				"doors": [
-					[Vector2(256.0, 96.0), Vector2(256.0, 80.0), Vector2(256.0, 64.0), Vector2(256.0, 48.0), Vector2(256.0, 32.0)], 
-					[Vector2(0.0, 160.0), Vector2(0.0, 176.0), Vector2(0.0, 192.0), Vector2(0.0, 208.0), Vector2(0.0, 224.0)]
-				] 
-			} 
-		}, 
-		{ 
-			"res://assets/limit.tmj": { 
-				"boundary": [Vector2(0.0, -16.0), Vector2(1136.0, -16.0), Vector2(1136.0, 976.0), Vector2(-16.0, 976.0), Vector2(-16.0, 0.0), Vector2(0.0, 0.0), Vector2(0.0, 960.0), Vector2(1120.0, 960.0), Vector2(1120.0, 0.0), Vector2(0.0, 0.0)], 
-				"doors": [
-					[Vector2(0.0, 864.0), Vector2(0.0, 848.0), Vector2(0.0, 832.0), Vector2(0.0, 816.0), Vector2(0.0, 800.0)]
-				] 
-			} 
-		}
-	]
-	var generator: Variant = ClassDB.class_call_static(&"EdgarNativeGenerator", &"cons", nodes, edges, layers)
-	if generator == null:
-		push_error("Native generator creation failed")
-		return
-	var layout: Dictionary = generator.generate_layout()
-	if layout.is_empty():
-		push_error("Native layout generation failed")
-		return
-	print(layout)
+var generator: Variant = ClassDB.class_call_static(&"EdgarNativeGenerator", &"cons", nodes, edges, layers)
+if generator != null:
+    var layout: Dictionary = generator.generate_layout_with_seed_injection(7)
 ```
+
+`cons` takes nodes, edges and template layers. Optional arguments are minimum room distance (0), default repeat mode (−1) and override mode (−1). An override takes precedence over the node’s mode and the default. Invalid input returns `null`. An unsuccessful search returns an empty dictionary. Seeded calls on a shared instance are serialized. Use separate generators for parallel searches.
+
+## Edgar.Godot 0.7
+
+With Godot closed, copy the extension as above. Replace the contents of `addons/edgar.godot/kernel/edgar_binding.gd` in your consumer project with [edgar_binding.gd.in](edgar_binding.gd.in), keeping the existing UID. Reimport the project and check `generator.get_backend() == &"native"` on a generator created through `EdgarGodotGenerator`. The optional backend argument asserts which kernel is installed.
+
+Use the same engine, kernel build and ordered graph data on peers that regenerate from a seed. Exchange the final layout when peers can differ.
+
+## Test
+
+```sh
+godot --headless --path game --import
+godot --headless --path game --script res://tests/run.gd
+scons geometry
+./bin/geometry
+```
+
+To compare complete layouts with the GDScript kernel, keep both kernels and the examples in an imported Edgar.Godot 0.7 checkout. Run `godot --headless --path <checkout> --script <absolute-path-to-tests/parity.gd> -- 32`.
+
+The [MIT-licensed C++ core](third_party/edgar/LICENSE) comes from [edgar.defold at f0917e2](https://github.com/RickyYCheng/edgar.defold/tree/f0917e29dd26d2846a09e5a10bfcd86b74ef0799). Local changes support limit outlines, injectable random streams and Godot’s seeded placement order.

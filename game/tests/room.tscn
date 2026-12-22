@@ -1,0 +1,8 @@
+[gd_scene format=3]
+
+[node name="Chamber" type="Node"]
+metadata/lnk = {
+"boundary": PackedVector2Array(0, 0, 4, 0, 4, 3, 0, 3),
+"doors": [PackedVector2Array(0, 1, 0, 2), PackedVector2Array(4, 1, 4, 2)],
+"transformations": PackedInt32Array(0, 2)
+}
