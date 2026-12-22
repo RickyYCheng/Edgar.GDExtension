@@ -18,6 +18,10 @@ var failures := 0
 
 
 func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	_check(ClassDB.class_exists(&"EdgarNativeKernel"), "native kernel registration")
 	_check(ClassDB.is_parent_class(GENERATOR, &"RefCounted"), "generator lifetime")
 	if not failures:
@@ -27,6 +31,9 @@ func _initialize() -> void:
 		_resources()
 		_invalid()
 		_lifetimes()
+		await _stepping()
+		_stop_conditions()
+		_competing_starts()
 	print("Edgar.GDExtension: %d checks, %d failures" % [checks, failures])
 	quit(1 if failures else 0)
 
@@ -54,11 +61,16 @@ func _make(nodes: Dictionary, edges: Array, layers: Array, distance = 0, fallbac
 
 
 func _contract() -> void:
-	var methods := {&"cons": 6, &"inject_seed": 1, &"generate_layout": 0, &"generate_layout_with_seed_injection": 1}
+	var methods := {&"cons": 6, &"inject_seed": 1, &"generate_layout": 0, &"generate_layout_with_seed_injection": 1,
+			&"begin_generation": 1, &"step_generation": 2, &"cancel_generation": 0, &"is_generating": 0}
 	for method in ClassDB.class_get_method_list(GENERATOR, true):
 		if methods.has(method.name):
 			_check(method.args.size() == methods[method.name], method.name)
 			_check(bool(method.flags & METHOD_FLAG_STATIC) == (method.name == &"cons"), method.name)
+			if method.name == &"step_generation":
+				_check(method.default_args == [64, 2], "default slice budgets")
+			elif method.name == &"begin_generation":
+				_check(method.default_args == [null], "optional seed")
 			methods.erase(method.name)
 	_check(methods.is_empty(), "required factory and instance methods")
 	var generator: Variant = ClassDB.class_call_static(GENERATOR, &"cons", NODES, EDGES, _layers())
@@ -205,6 +217,138 @@ func _invalid() -> void:
 	for bad in [-2147483649, 0x100000000, null, INF, 0.1, "1"]:
 		_check(good.generate_layout_with_seed_injection(bad).is_empty(), "invalid seed")
 	_check(_paired(good.generate_layout_with_seed_injection(1)), "recovery after rejection")
+
+
+func _check_step(result: Dictionary, status: String) -> void:
+	_check(result.status is String and result.status == status, "step status %s" % status)
+	_check(result.done is bool and result.done == (status not in ["running", "invalid_budget"]), "step completion")
+	_check(result.iterations is int and result.iterations >= 0 and result.elapsed_ms is int and result.elapsed_ms >= 0,
+			"nonnegative cumulative counters")
+	_check(result.layout is Dictionary and result.layout.is_empty() == (status != "success"), "only success returns rooms")
+	_check(result.error is String, "error detail")
+
+
+func _stepping() -> void:
+	var generator: Variant = _make(NODES, EDGES, _layers())
+	var peer: Variant = _make(NODES, EDGES, _layers())
+	var expected: Dictionary = peer.generate_layout_with_seed_injection(-1)
+	_check_step(generator.step_generation(0, -1), "idle")
+	for bad in [-2147483649, 0x100000000, INF, 1.25, "7"]:
+		_check(not generator.begin_generation(bad) and not generator.is_generating(), "invalid initial seed")
+	_check(generator.begin_generation(0xffffffff) and generator.is_generating(), "begin seeded search")
+	var first: Dictionary = generator.step_generation(1, 0)
+	_check_step(first, "running")
+	_check(first.iterations == 1, "single iteration")
+	_check(not generator.begin_generation(10), "reject reentry")
+	generator.inject_seed(11)
+	_check(generator.generate_layout().is_empty() and generator.generate_layout_with_seed_injection(12).is_empty(),
+			"reject synchronous generation while busy")
+	for pair in [[0, 0], [-1, 2], [1, -1], [0x80000000, 1], [1, 0x80000000], [0x100000001, 0], [1, 0x100000001]]:
+		var rejected: Dictionary = generator.step_generation(pair[0], pair[1])
+		_check_step(rejected, "invalid_budget")
+		_check(generator.is_generating() and rejected.iterations == first.iterations and rejected.elapsed_ms == first.elapsed_ms,
+				"rejected budgets preserve the search")
+
+	await create_timer(0.03).timeout
+	var previous := first
+	for tick in 16:
+		await process_frame
+		var start := Time.get_ticks_msec()
+		var step: Dictionary = generator.step_generation(1, 0)
+		var duration := Time.get_ticks_msec() - start
+		_check(step.iterations >= previous.iterations and step.iterations <= previous.iterations + 1, "budget per call")
+		_check(step.elapsed_ms >= previous.elapsed_ms and step.elapsed_ms <= previous.elapsed_ms + duration + 1,
+				"waiting between frames does not count")
+		_check_step(step, "success" if step.done else "running")
+		previous = step
+		if step.done:
+			break
+	_check(previous.layout == expected and not generator.is_generating(), "stepping replays a synchronous layout")
+	_check_step(generator.step_generation(), "idle")
+	_check(generator.begin_generation(), "continue the random stream")
+	var next: Dictionary = generator.step_generation(0x7fffffff, 0x7fffffff)
+	_check_step(next, "success")
+	_check(next.layout == peer.generate_layout() and generator.generate_layout() == peer.generate_layout(),
+			"consecutive stepped and synchronous results share the same sequence")
+
+	_check(generator.begin_generation(3), "begin cancellable search")
+	var before: Dictionary = generator.step_generation(1)
+	generator.cancel_generation()
+	generator.cancel_generation()
+	_check(not generator.is_generating(), "cancel releases the search immediately")
+	var cancelled: Dictionary = generator.step_generation()
+	_check_step(cancelled, "cancelled")
+	_check(cancelled.iterations == before.iterations and cancelled.elapsed_ms == before.elapsed_ms, "cancel counters")
+	_check_step(generator.step_generation(), "idle")
+	_check(generator.begin_generation(4), "restart after cancellation")
+	generator.cancel_generation()
+	_check(generator.begin_generation(-1), "begin supersedes an unread cancellation")
+	_check(generator.step_generation().layout == expected, "default step budgets")
+	_check(generator.begin_generation(5), "cancel before first step")
+	generator.cancel_generation()
+	_check(generator.generate_layout_with_seed_injection(-1) == expected, "synchronous restart after cancellation")
+	_check_step(generator.step_generation(), "idle")
+
+
+func _stop_conditions() -> void:
+	# The second cycle cannot close with horizontal doors alone.
+	var square := _link(3)
+	square.doors.append([Vector2i(1, 0), Vector2i(2, 0)])
+	square.doors.append([Vector2i(1, 3), Vector2i(2, 3)])
+	var nodes := {}
+	var edges := []
+	for id in 7:
+		nodes[str(id)] = {"edgar_layer": int(id >= 4), "is_corridor_room": false}
+	for pair in [[0, 1], [1, 2], [2, 3], [3, 0], [3, 4], [4, 5], [5, 6], [6, 3]]:
+		edges.append({"from_node": str(pair[0]), "to_node": str(pair[1])})
+	var generator: Variant = _make(nodes, edges, [{"square": square}, {"horizontal": _link(3)}])
+	_check(generator.begin_generation(1), "begin bounded search")
+	var slice: Dictionary = generator.step_generation(0x7fffffff, 1)
+	if not slice.done:
+		_check_step(slice, "running")
+		_check(generator.is_generating(), "per-step time budget yields")
+		slice = generator.step_generation(0x7fffffff, 0)
+	_check_step(slice, "iteration_limit")
+	_check(slice.iterations == 12000 and not generator.is_generating(), "total search limit")
+
+	var incompatible := _link(4)
+	incompatible.doors.resize(1)
+	generator = _make({"A": NODES.A, "H": NODES.A}, [EDGES[0]], [{"left_only": incompatible}])
+	_check(generator.begin_generation(), "begin incompatible search")
+	_check_step(generator.step_generation(), "no_solution")
+	_check(not generator.is_generating(), "incompatible doors end the search")
+
+	# The third accumulated translation exceeds signed grid coordinates.
+	var large := {"0": NODES.A, "1": NODES.A, "2": NODES.A, "3": NODES.A}
+	generator = _make(large, edges.slice(0, 3), [{"wide": _link(1 << 30)}])
+	_check(generator.begin_generation(1), "begin a search with extreme coordinates")
+	var failed: Dictionary = generator.step_generation(64, 0)
+	_check_step(failed, "error")
+	_check(failed.iterations > 0 and not failed.error.is_empty(), "exception preserves progress")
+	_check(not generator.is_generating() and generator.begin_generation(2), "failure releases the search")
+	generator.cancel_generation()
+
+
+func _competing_starts() -> void:
+	var generator: Variant = _make(NODES, EDGES, _layers())
+	var threads: Array[Thread] = []
+	for i in 4:
+		var thread := Thread.new()
+		threads.append(thread)
+		_check(thread.start(generator.begin_generation.bind(i)) == OK, "start competing worker")
+	var winners := []
+	for i in threads.size():
+		if threads[i].wait_to_finish():
+			winners.append(i)
+	_check(winners.size() == 1, "exactly one worker owns the search")
+	if winners.size() == 1:
+		var result: Dictionary = generator.step_generation(64, 0)
+		_check(result.layout == generator.generate_layout_with_seed_injection(winners[0]), "losing calls cannot reseed")
+	_check(generator.begin_generation(), "begin unfinished search")
+	generator.step_generation(1, 0)
+	var reference: WeakRef = weakref(generator)
+	generator = null
+	_check(reference.get_ref() == null, "unfinished searches release their generator")
 
 
 func _worker(generator: RefCounted, offset: int, expected: Array) -> bool:

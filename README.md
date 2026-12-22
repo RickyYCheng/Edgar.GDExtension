@@ -26,6 +26,25 @@ if generator != null:
 
 `cons` takes nodes, edges and template layers. Optional arguments are minimum room distance (0), default repeat mode (−1) and override mode (−1). An override takes precedence over the node’s mode and the default. Invalid input returns `null`. An unsuccessful search returns an empty dictionary. Seeded calls on a shared instance are serialized. Use separate generators for parallel searches.
 
+### Spread a search across frames
+
+One caller drives a generator at a time. `begin_generation()` continues its random stream. Pass a seed to reset the stream and start in one call. In a Node, yield between slices with `await`.
+
+```gdscript
+func build_layout(generator: RefCounted) -> Dictionary:
+    if not generator.begin_generation(7):
+        return {}
+    var result: Dictionary = generator.step_generation()
+    while not result.done:
+        await get_tree().process_frame
+        result = generator.step_generation()
+    return result.layout
+```
+
+`step_generation(64, 2)` defaults to 64 iterations and a cooperative 2 ms budget. Use 0 ms to limit only iterations. An invalid budget returns `invalid_budget` without advancing. Each result reports `status`, cumulative `iterations`, active `elapsed_ms` and any `error`. Only `success` includes rooms.
+
+While `is_generating()` is true, a second start, reseeding and synchronous generation are blocked. `cancel_generation()` releases the search immediately. The next step reports `cancelled` once, then `idle`. A new search discards the pending cancellation.
+
 ## Edgar.Godot 0.7
 
 With Godot closed, copy the extension as above. Replace the contents of `addons/edgar.godot/kernel/edgar_binding.gd` in your consumer project with [edgar_binding.gd.in](edgar_binding.gd.in), keeping the existing UID. Reimport the project and check `generator.get_backend() == &"native"` on a generator created through `EdgarGodotGenerator`. The optional backend argument asserts which kernel is installed.
@@ -43,4 +62,4 @@ scons geometry
 
 To compare complete layouts with the GDScript kernel, keep both kernels and the examples in an imported Edgar.Godot 0.7 checkout. Run `godot --headless --path <checkout> --script <absolute-path-to-tests/parity.gd> -- 32`.
 
-The [MIT-licensed C++ core](third_party/edgar/LICENSE) comes from [edgar.defold at f0917e2](https://github.com/RickyYCheng/edgar.defold/tree/f0917e29dd26d2846a09e5a10bfcd86b74ef0799). Local changes support limit outlines, injectable random streams and Godot’s seeded placement order.
+The [MIT-licensed C++ core](third_party/edgar/LICENSE) comes from [edgar.defold at f0917e2](https://github.com/RickyYCheng/edgar.defold/tree/f0917e29dd26d2846a09e5a10bfcd86b74ef0799). Local changes support limit outlines, injectable random streams, Godot’s seeded placement order and progress reporting on exceptions.

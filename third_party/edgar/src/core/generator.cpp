@@ -466,20 +466,28 @@ bool Search::Advance(int maxIterations, std::chrono::milliseconds budget, Genera
                      IndexedLayout& result) {
     int before = run_.Iterations;
     sliceStart_ = Clock::now();
+    // Publish progress even when a geometry operation or callback throws.
+    // The caller releases the active search during unwinding.
+    struct SliceProgress {
+        Search& search;
+        GeneratorRun& output;
+        ~SliceProgress() {
+            search.elapsed_ += Clock::now() - search.sliceStart_;
+            search.run_.Time = std::chrono::duration_cast<std::chrono::milliseconds>(search.elapsed_).count();
+            output = search.run_;
+        }
+    } progress{*this, run};
     bool done = false;
     do {
         done = Stop() || Next(result) || stopped_;
         if (done || run_.Iterations - before >= maxIterations)
             break;
     } while (!budget.count() || Clock::now() - sliceStart_ < budget);
-    elapsed_ += Clock::now() - sliceStart_;
-    run_.Time = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed_).count();
     if (done && run_.Status == GenerationStatus::Running) {
         run_.Status = GenerationStatus::NoSolution;
         if (repeatFailure_ && model_.options.ThrowIfRepeatModeNotSatisfied)
             throw NoSuitableShapeForRoomException("No available template satisfies the repeat constraints");
     }
-    run = run_;
     return done;
 }
 

@@ -13,6 +13,8 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <chrono>
+
 using namespace godot;
 
 namespace {
@@ -48,6 +50,31 @@ public:
 
 Edgar::Random seeded(const Variant &seed) {
     return Edgar::Random(std::make_unique<GodotRandom>(edgar::decode_seed(seed)));
+}
+
+const char *status_name(Edgar::GenerationStatus status) {
+    using Status = Edgar::GenerationStatus;
+    switch (status) {
+        case Status::Running: return "running";
+        case Status::Success: return "success";
+        case Status::Cancelled: return "cancelled";
+        case Status::IterationLimit: return "iteration_limit";
+        case Status::TimeLimit: return "time_limit";
+        case Status::NoSolution: return "no_solution";
+    }
+    return "error";
+}
+
+Dictionary report(const char *status, bool done, int iterations = 0, int64_t elapsed = 0,
+        const Dictionary &layout = {}, const String &error = {}) {
+    Dictionary result;
+    result["done"] = done;
+    result["status"] = status;
+    result["iterations"] = iterations;
+    result["elapsed_ms"] = elapsed;
+    result["layout"] = layout;
+    result["error"] = error;
+    return result;
 }
 
 // Keep failures on the extension side of the GDExtension ABI. Callers use
@@ -180,36 +207,89 @@ Ref<EdgarNativeGenerator> EdgarNativeGenerator::from_resource(Ref<Resource> leve
 }
 
 void EdgarNativeGenerator::inject_seed(Variant seed) {
-    if (generator) {
-        checked([&] {
-            std::lock_guard<std::mutex> guard(mutex);
-            generator->InjectRandomGenerator(seeded(seed));
-            return true;
-        });
-    }
+    checked([&] {
+        std::lock_guard<std::mutex> guard(mutex);
+        if (!generator || generator->IsGenerating()) {
+            return false;
+        }
+        generator->InjectRandomGenerator(seeded(seed));
+        return true;
+    });
+}
+
+Dictionary EdgarNativeGenerator::run_sync(const Variant *seed) {
+    return checked([&] {
+        std::lock_guard<std::mutex> guard(mutex);
+        if (!generator || generator->IsGenerating()) {
+            return Dictionary();
+        }
+        if (seed) {
+            generator->InjectRandomGenerator(seeded(*seed));
+        }
+        cancellation_pending = false;
+        return edgar::encode_layout(generator->GenerateLayout());
+    });
 }
 
 Dictionary EdgarNativeGenerator::generate_layout() {
-    if (!generator) {
-        return {};
-    }
-    return checked([&] {
-        std::lock_guard<std::mutex> guard(mutex);
-        return edgar::encode_layout(generator->GenerateLayout());
-    });
+    return run_sync(nullptr);
 }
 
 Dictionary EdgarNativeGenerator::generate_layout_with_seed_injection(Variant seed) {
-    if (!generator) {
-        return {};
-    }
+    return run_sync(&seed);
+}
+
+bool EdgarNativeGenerator::begin_generation(Variant seed) {
     return checked([&] {
-        // Reseed and generate as one operation, even when the same generator is
-        // shared by multiple worker tasks.
         std::lock_guard<std::mutex> guard(mutex);
-        generator->InjectRandomGenerator(seeded(seed));
-        return edgar::encode_layout(generator->GenerateLayout());
+        if (!generator || generator->IsGenerating()) {
+            return false;
+        }
+        if (seed.get_type() != Variant::NIL) {
+            generator->InjectRandomGenerator(seeded(seed));
+        }
+        generator->BeginGeneration();
+        cancellation_pending = false;
+        return true;
     });
+}
+
+Dictionary EdgarNativeGenerator::step_generation(int64_t max_iterations, int64_t max_milliseconds) {
+    std::lock_guard<std::mutex> guard(mutex);
+    if (cancellation_pending) {
+        cancellation_pending = false;
+        return report("cancelled", true, generator->IterationsCount, generator->TimeTotal);
+    }
+    if (!generator || !generator->IsGenerating()) {
+        return report("idle", true);
+    }
+    if (max_iterations < 1 || max_iterations > INT32_MAX || max_milliseconds < 0 || max_milliseconds > INT32_MAX) {
+        return report("invalid_budget", false, generator->IterationsCount, generator->TimeTotal, {},
+                "Expected 1..2147483647 iterations and 0..2147483647 milliseconds.");
+    }
+
+    try {
+        const auto step = generator->Step(static_cast<int>(max_iterations), std::chrono::milliseconds(max_milliseconds));
+        return report(status_name(step.Run.Status), step.Done, step.Run.Iterations, step.Run.Time,
+                step.Run.Success ? edgar::encode_layout(step.Layout) : Dictionary());
+    } catch (const std::exception &error) {
+        return report("error", true, generator->IterationsCount, generator->TimeTotal, {}, String::utf8(error.what()));
+    } catch (...) {
+        return report("error", true, generator->IterationsCount, generator->TimeTotal, {}, "Unexpected generator failure.");
+    }
+}
+
+void EdgarNativeGenerator::cancel_generation() {
+    std::lock_guard<std::mutex> guard(mutex);
+    if (generator && generator->IsGenerating()) {
+        generator->CancelGeneration();
+        cancellation_pending = true;
+    }
+}
+
+bool EdgarNativeGenerator::is_generating() {
+    std::lock_guard<std::mutex> guard(mutex);
+    return generator && generator->IsGenerating();
 }
 
 void EdgarNativeGenerator::_bind_methods() {
@@ -221,4 +301,9 @@ void EdgarNativeGenerator::_bind_methods() {
     ClassDB::bind_method(D_METHOD("inject_seed", "seed"), &EdgarNativeGenerator::inject_seed);
     ClassDB::bind_method(D_METHOD("generate_layout"), &EdgarNativeGenerator::generate_layout);
     ClassDB::bind_method(D_METHOD("generate_layout_with_seed_injection", "seed"), &EdgarNativeGenerator::generate_layout_with_seed_injection);
+    ClassDB::bind_method(D_METHOD("begin_generation", "seed"), &EdgarNativeGenerator::begin_generation, DEFVAL(Variant()));
+    ClassDB::bind_method(D_METHOD("step_generation", "max_iterations", "max_milliseconds"),
+            &EdgarNativeGenerator::step_generation, DEFVAL(64), DEFVAL(2));
+    ClassDB::bind_method(D_METHOD("cancel_generation"), &EdgarNativeGenerator::cancel_generation);
+    ClassDB::bind_method(D_METHOD("is_generating"), &EdgarNativeGenerator::is_generating);
 }

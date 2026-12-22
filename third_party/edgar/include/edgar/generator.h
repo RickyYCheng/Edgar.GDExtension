@@ -257,19 +257,22 @@ public:
             throw std::logic_error("Begin a search before stepping");
         // Release a failed search during stack unwinding, including failures
         // from user callbacks. The original exception propagates unchanged.
+        GenerationStep<TRoom> step;
         struct StepGuard {
             GraphBasedGeneratorGrid2D& owner;
+            const GeneratorRun& run;
             bool returned = false;
             ~StepGuard() {
                 if (!returned) {
                     owner.engine_->Reset();
+                    owner.TimeTotal = run.Time;
+                    owner.IterationsCount = run.Iterations;
                     owner.LastStatus = GenerationStatus::NoSolution;
                 }
                 owner.stepping_ = false;
             }
-        } guard{*this};
+        } guard{*this, step.Run};
         stepping_ = true;
-        GenerationStep<TRoom> step;
         detail::IndexedLayout state;
         step.Done = engine_->Advance(maxIterations, timeBudget, step.Run, state);
         TimeTotal = step.Run.Time;
