@@ -69,6 +69,7 @@ public:
     std::vector<Rectangles> parts;
     std::vector<std::vector<Link>> links;
     std::vector<Chain<int>> chains;
+    std::vector<int> energyOrder;
     int distance = 0;
     double averageSize = 1;
     double sigma = 10;

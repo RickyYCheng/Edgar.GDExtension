@@ -53,6 +53,8 @@ struct SimulatedAnnealingEventArgs {
 
 struct GeneratorOptions {
     bool RoomsCanTouch = true;
+    // Match the reference solver's seeded order of shape and position samples.
+    bool UseSampleOrder = false;
     std::optional<int> EarlyStopIfIterationsExceeded;
     std::optional<std::chrono::milliseconds> EarlyStopIfTimeExceeded;
     std::optional<RoomTemplateRepeatMode> RepeatModeOverride;
@@ -217,7 +219,7 @@ public:
         cancelled_ = std::move(cancelled);
     }
 
-    // The caller owns scheduling. No background threads or retained Lua state.
+    // The caller owns scheduling.
     // Observers are captured for the duration of the search.
     void BeginGeneration() {
         if (IsGenerating() || stepping_)

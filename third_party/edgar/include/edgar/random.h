@@ -4,6 +4,7 @@
 #include <array>
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 
 namespace Edgar {
@@ -11,10 +12,33 @@ namespace Edgar {
 // Seeded subtractive sequence used by System.Random(int). Keep the state on
 // the generator so instances and repeated calls do not share a global RNG.
 class Random {
+public:
+    // Engines can supply their native stream. A copy owns its own cursor so
+    // inspecting a partial layout cannot consume draws from the search.
+    struct Source {
+        virtual ~Source() = default;
+        virtual std::unique_ptr<Source> Clone() const = 0;
+        virtual uint64_t Index(uint64_t count) = 0;
+        virtual double Unit() = 0;
+    };
+
+private:
+    std::unique_ptr<Source> source_;
     std::array<int, 56> table_{};
     int a_ = 0, b_ = 21;
 
 public:
+    explicit Random(std::unique_ptr<Source> source) : source_(std::move(source)) {
+        if (!source_)
+            throw std::invalid_argument("Missing random source");
+    }
+    Random(const Random& other)
+        : source_(other.source_ ? other.source_->Clone() : nullptr), table_(other.table_),
+          a_(other.a_), b_(other.b_) {}
+    Random(Random&&) noexcept = default;
+    Random& operator=(Random&&) noexcept = default;
+    Random& operator=(const Random& other) { return *this = Random(other); }
+
     explicit Random(int seed) {
         int value = seed == INT32_MIN ? INT32_MAX : (seed < 0 ? -seed : seed);
         int64_t prev = 161803398LL - value;
@@ -31,7 +55,7 @@ public:
         for (int k = 0; k < 4; ++k)
             for (int i = 1; i < 56; ++i) {
                 int64_t diff = int64_t(table_[i]) - table_[1 + (i + 30) % 55];
-                // Match the unchecked 32-bit subtraction of the seeded .NET generator.
+                // Preserve the original 32-bit subtraction without signed overflow.
                 if (diff > INT32_MAX)
                     diff -= 4294967296LL;
                 if (diff < INT32_MIN)
@@ -42,6 +66,8 @@ public:
             }
     }
     int Next() {
+        if (source_)
+            return int(source_->Index(INT32_MAX));
         if (++a_ >= 56)
             a_ = 1;
         if (++b_ >= 56)
@@ -53,18 +79,23 @@ public:
             v += INT32_MAX;
         return table_[a_] = v;
     }
-    double NextDouble() { return Next() * (1.0 / INT32_MAX); }
+    double NextDouble() { return source_ ? source_->Unit() : Next() * (1.0 / INT32_MAX); }
     int Next(int exclusiveMax) {
         if (exclusiveMax < 0)
             throw std::invalid_argument("Negative random range");
-        return int(NextDouble() * exclusiveMax);
+        return source_ && exclusiveMax ? int(source_->Index(exclusiveMax)) : int(NextDouble() * exclusiveMax);
     }
     size_t Index(size_t count) {
         if (!count)
             throw std::invalid_argument("Empty random range");
+        if (source_)
+            return size_t(source_->Index(count));
         if (count <= size_t(INT32_MAX))
             return size_t(Next(int(count)));
         return size_t((uint64_t(Next()) * INT32_MAX + Next()) % count);
+    }
+    uint64_t Position(uint64_t count) {
+        return source_ ? source_->Index(count) : uint64_t(NextDouble() * double(count));
     }
     template <class Sequence> void Shuffle(Sequence& values) {
         for (size_t i = values.size(); i > 1; --i)

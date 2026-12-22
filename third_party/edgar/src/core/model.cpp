@@ -26,6 +26,20 @@ Model::Model(LevelDescriptionGrid2D<int> description, GraphBasedGeneratorConfigu
     BuildShapes();
     BuildLinks();
     BuildChains(recursive);
+    // Floating-point addition order affects whether an annealing tie uses an
+    // RNG draw. Sampled searches sum in room insertion order, including halls.
+    if (options.UseSampleOrder) {
+        for (int i : graph.Vertices)
+            if (initial[i])
+                energyOrder.push_back(i);
+        for (const auto& chain : chains)
+            for (bool corridor : {false, true})
+                for (int i : chain.Nodes)
+                    if (!initial[i] && rooms[i].corridor == corridor)
+                        energyOrder.push_back(i);
+    } else {
+        energyOrder = graph.Vertices;
+    }
     for (const auto& chain : chains)
         options.SimulatedAnnealingConfiguration.GetConfiguration(chain.Number);
 }
@@ -285,8 +299,8 @@ int Model::Clearance(int a, int b) const {
 
 double Energy::Value(double sigma) const {
     // Avoid inf-inf during annealing with very large but valid integer rooms.
-    return std::expm1(std::min(300.0, overlap / (sigma * 625) + move / (sigma * 50))) +
-           std::expm1(std::min(300.0, corridor / (sigma * 50))) + tooClose;
+    return (std::exp(std::min(300.0, overlap / (sigma * 625) + move / (sigma * 50))) - 1) +
+           (std::exp(std::min(300.0, corridor / (sigma * 50))) - 1) + tooClose;
 }
 
 Energy Model::PairEnergy(int a, Placement x, int b, Placement y) {

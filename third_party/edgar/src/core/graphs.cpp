@@ -176,6 +176,8 @@ bool PlanarFaces(const Adjacency& graph, Faces& faces) {
                 low[u] = std::min(low[u], low[v]);
                 if (low[v] >= in[u]) {
                     blocks.emplace_back(edges.begin() + start, edges.end());
+                    // Tarjan's edge stack is popped in reverse visitation order.
+                    std::reverse(blocks.back().begin(), blocks.back().end());
                     edges.resize(start);
                 }
             } else if (in[v] < in[u]) {
@@ -197,33 +199,43 @@ bool PlanarFaces(const Adjacency& graph, Faces& faces) {
             faces.front().push_back(root);
         }
         for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
-            int articulation = it->front().first;
+            int articulation = it->back().first;
             Embedding drawing(graph.size(), *it);
             if (!drawing.Build(*it))
                 return false;
             auto& added = drawing.faces;
-            if (faces.empty())
-                faces.emplace_back();
-            size_t target = 0;
-            for (size_t i = 0; i < faces.size(); ++i)
-                if (Contains(faces[i], articulation)) {
-                    target = i;
-                    break;
-                }
-            for (size_t i = 0; i < added.size(); ++i)
-                if (Contains(added[i], articulation)) {
-                    std::swap(added[0], added[i]);
-                    break;
-                }
-            auto& outer = added[0];
-            auto pos = std::find(outer.begin(), outer.end(), articulation);
-            if (pos != outer.end())
-                std::rotate(outer.begin(), pos, outer.end());
-            for (int v : outer)
-                AddDistinct(faces[target], v);
-            for (size_t i = 1; i < added.size(); ++i)
-                faces.push_back(std::move(added[i]));
+            auto incident = [articulation](const Faces& walks) {
+                size_t selected = Missing;
+                for (size_t i = 0; i < walks.size(); ++i)
+                    if (Contains(walks[i], articulation) &&
+                        (selected == Missing || walks[i].size() > walks[selected].size()))
+                        selected = i;
+                return selected;
+            };
+            // Splice a closed excursion into the longest incident face, then
+            // remove duplicates only after all descendants have been attached.
+            const auto parent = incident(faces);
+            if (parent != Missing) {
+                auto& boundary = faces[parent];
+                const auto index = incident(added);
+                if (index == Missing)
+                    throw std::logic_error("Missing incident face");
+                auto child = added.begin() + index;
+                auto pivot = std::find(child->begin(), child->end(), articulation);
+                std::rotate(child->begin(), pivot + 1, child->end());
+                auto at = std::find(boundary.begin(), boundary.end(), articulation);
+                boundary.insert(at + 1, child->begin(), child->end());
+                added.erase(child);
+            }
+            for (auto& walk : added)
+                faces.push_back(std::move(walk));
         }
+    }
+    for (auto& walk : faces) {
+        Path vertices;
+        for (int v : walk)
+            AddDistinct(vertices, v);
+        walk = std::move(vertices);
     }
     return true;
 }

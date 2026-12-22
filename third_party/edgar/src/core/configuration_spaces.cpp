@@ -23,7 +23,7 @@ V Space::GetRandomPosition(Random& rng) const {
         total += uint64_t(line.Length) + 1;
     if (!total)
         throw std::logic_error("Configuration space is empty");
-    uint64_t index = uint64_t(rng.NextDouble() * double(total));
+    uint64_t index = rng.Position(total);
     for (const auto& line : Lines) {
         if (index <= uint64_t(line.Length))
             return line.GetNthPoint(int(index));
@@ -186,8 +186,9 @@ Space Generator::GetConfigurationSpaceOverCorridor(const Poly& m, const DoorLine
             exit.emplace_back(part, source.DoorLine);
     }
     Lines lines;
-    for (const auto& [a, in] : entry)
-        for (const auto& [b, out] : exit) {
+    // Enumerate the moving room's doors first, as for a direct connection.
+    for (const auto& [b, out] : exit)
+        for (const auto& [a, in] : entry) {
             if (in == out || (!in.Line.Length && !out.Line.Length && !in.Length && !out.Length &&
                               in.Line.From == out.Line.From))
                 continue;
@@ -196,6 +197,10 @@ Space Generator::GetConfigurationSpaceOverCorridor(const Poly& m, const DoorLine
                 std::swap(x, y);
             if (!y.Length || x.GetDirection() == y.GetDirection()) {
                 Line sum(x.From + y.From, x.To + y.To, x.GetDirection());
+                // The order of starts on a sliding door follows the corridor's
+                // exit. Keep it when the Minkowski sum was normalized.
+                if (sum.Length && b.GetDirection() == Line::GetOppositeDirection(sum.GetDirection()))
+                    sum = sum.SwitchOrientation();
                 AddValid(lines, sum, moving, fixed);
             } else {
                 // A perpendicular pair spans a rectangle. Sweep its shorter dimension.

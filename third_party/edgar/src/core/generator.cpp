@@ -35,7 +35,8 @@ public:
     void Sum() {
         value = 0;
         valid = true;
-        for (const auto& e : data_) {
+        for (int index : model_.energyOrder) {
+            const auto& e = data_[index];
             if (!e.Valid()) {
                 valid = false;
                 value += e.Value(model_.sigma);
@@ -135,6 +136,7 @@ struct Search::Frame {
     std::vector<HallCursor> halls;
     size_t depth = 0;
     int previous, stageTwoFailures = 0, attempt = 0;
+    int trialsSinceSuccess = 0;
     bool greedyOnly;
     Phase phase = Phase::Start, resume = Phase::Start;
     // Greedy insertion can yield between template shapes.
@@ -168,7 +170,7 @@ struct Search::Frame {
         auto region = search.Positions(current, node, id, false, regionSatisfies);
         if (!regionSatisfies)
             return;
-        if (regionSatisfies == placed) {
+        if (!model.options.UseSampleOrder && regionSatisfies == placed) {
             auto valid = search.CollisionFree(current, node, id, region);
             if (!valid.Lines.empty()) {
                 choice = {id, valid.GetRandomPosition(rng)};
@@ -176,14 +178,18 @@ struct Search::Frame {
                 return;
             }
         }
-        // If no perfect insertion exists, start annealing from the cheapest
-        // partial intersection sampled along the candidate lines.
+        // Sampling first preserves seeded draw order, including collisions
+        // that would otherwise be removed before shuffling.
         for (V p : region.ShuffleAndSamplePositions(20, rng)) {
             Placement candidate{id, p};
             double value = model.NodeEnergy(current, node, candidate).Value(model.sigma);
             if (value < best) {
                 choice = candidate;
                 best = value;
+                if (!best) {
+                    shapeIndex = shapes.size();
+                    break;
+                }
             }
         }
     }
@@ -203,6 +209,7 @@ struct Search::Frame {
             search.Notify(complete, true);
             Event(AnnealingEvent::LayoutGenerated);
             previous = search.run_.Iterations;
+            trialsSinceSuccess = 0;
             stageTwoFailures = 0;
             return Action::Descend;
         }
@@ -216,7 +223,8 @@ struct Search::Frame {
         auto& h = halls[depth];
         if (h.point < h.positions.size()) {
             complete[v] = {h.shapes[h.next - 1], h.positions[h.point++]};
-            if (model.CanOpenCorridor(complete, v))
+            if (model.CanOpenCorridor(complete, v) &&
+                (!model.options.UseSampleOrder || model.NodeEnergy(complete, v, complete[v]).Valid()))
                 ++depth;
             else
                 complete[v] = {};
@@ -225,13 +233,14 @@ struct Search::Frame {
             int satisfied = 0;
             auto candidate = search.Positions(complete, v, shape, true, satisfied);
             if (satisfied == 2) {
-                auto valid = search.CollisionFree(complete, v, shape, candidate);
+                auto valid = model.options.UseSampleOrder ? std::move(candidate)
+                                                          : search.CollisionFree(complete, v, shape, candidate);
                 h.positions = valid.ShuffleAndSamplePositions(20, rng);
                 h.point = 0;
             }
         } else {
             halls.pop_back();
-            if (depth == 0)
+            if (depth == 0 || model.options.UseSampleOrder)
                 StageTwoFailure();
             else
                 complete[corridors[--depth]] = {};
@@ -273,6 +282,16 @@ struct Search::Frame {
                     if (current[v])
                         ++placed;
                 choice = {shapes.front(), {}};
+                if (!placed && model.options.UseSampleOrder && !model.rooms[node].transform) {
+                    const auto& options = model.level.GetRoomDescription(node).RoomTemplates;
+                    const auto& selected = options[rng.Index(options.size())];
+                    for (int id : shapes) {
+                        if (model.shapes[id].RoomTemplate == selected) {
+                            choice.shape = id;
+                            break;
+                        }
+                    }
+                }
                 best = std::numeric_limits<double>::infinity();
                 shapeIndex = placed ? 0 : shapes.size();
                 phase = Phase::TryShape;
@@ -288,11 +307,12 @@ struct Search::Frame {
             case Phase::Evaluate:
                 energy.emplace(model, current);
                 resume = Phase::StartCooling;
-                phase = energy->valid ? Phase::Branch : resume;
+                phase = energy->valid && (!model.options.UseSampleOrder || greedyOnly || movable.empty())
+                            ? Phase::Branch : resume;
                 break;
             case Phase::Branch:
                 for (const auto& seen : generated)
-                    if (!search.Different(current, seen)) {
+                    if (!(model.options.UseSampleOrder && greedyOnly) && !search.Different(current, seen)) {
                         phase = resume;
                         return Action::Continue;
                     }
@@ -328,7 +348,10 @@ struct Search::Frame {
                     Event(AnnealingEvent::RandomRestart);
                     return Action::Backtrack;
                 }
-                if (search.run_.Iterations - previous > settings.MaxIterationsWithoutSuccess) {
+                // Child chains and greedy insertion don't consume the
+                // parent's annealing trials in the sampled schedule.
+                if ((model.options.UseSampleOrder ? trialsSinceSuccess : search.run_.Iterations - previous)
+                    > settings.MaxIterationsWithoutSuccess) {
                     phase = Phase::Start;
                     break;
                 }
@@ -346,6 +369,7 @@ struct Search::Frame {
                 }
                 if (!search.Tick())
                     break;
+                ++trialsSinceSuccess;
                 Placement proposed;
                 if (!search.Perturb(current, movable, node, proposed))
                     break;
@@ -360,9 +384,11 @@ struct Search::Frame {
             case Phase::Accept: {
                 double delta = next->value - energy->value;
                 double change = std::abs(delta);
-                if (averageDelta == 0 && change > 0)
+                // Only an uphill first trial initializes the sampled schedule.
+                if (model.options.UseSampleOrder ? (delta > 0 && cycle == 1 && trial == 1)
+                                                 : (averageDelta == 0 && change > 0))
                     averageDelta = change * 15;
-                if (delta <= 0 || rng.NextDouble() < std::exp(-delta / (averageDelta * temperature))) {
+                if (delta <= 0 || (averageDelta > 0 && rng.NextDouble() < std::exp(-delta / (averageDelta * temperature)))) {
                     ++accepted;
                     averageDelta += (change - averageDelta) / accepted;
                     energy->ReplaceWith(std::move(*next));

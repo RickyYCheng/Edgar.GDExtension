@@ -48,10 +48,8 @@ std::vector<Chain<int>> Decompose(const UndirectedAdjacencyListGraph<int>& graph
             bool adjacent = count == 0;
             std::vector<int> remaining;
             for (int node : outline) {
-                if (covered[node] >= 0) {
-                    adjacent = true;
+                if (covered[node] >= 0)
                     continue;
-                }
                 onFace[node] = true;
                 remaining.push_back(node);
                 for (int v : adj[node])
@@ -64,6 +62,10 @@ std::vector<Chain<int>> Decompose(const UndirectedAdjacencyListGraph<int>& graph
                 face = std::move(remaining);
         }
         if (!face.empty()) {
+            if (!count) {
+                add(std::move(face), true);
+                continue;
+            }
             // Insert vertices adjacent to the existing layout first.
             std::vector<int> order;
             while (!face.empty()) {

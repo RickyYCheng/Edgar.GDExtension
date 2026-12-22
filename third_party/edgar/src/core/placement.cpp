@@ -8,7 +8,7 @@ std::vector<int> Search::ShuffledShapes(const State& state, int node, bool pertu
     if (ids.empty() && !perturb)
         repeatFailure_ = true;
     rng_.Shuffle(ids);
-    if (ids.size() < 2)
+    if (ids.size() < 2 || model_.options.UseSampleOrder)
         return ids;
     // Sample templates first, then one of their unique transformations. This
     // gives each template total weight 1, irrespective of its symmetry group.
@@ -34,6 +34,8 @@ Space Search::Positions(const State& state, int node, int shape, bool requireAll
         const auto& space = model_.GetSpace(node, shape, other, state[other].shape);
         if (space.Lines.empty() && requireAll)
             return {};
+        if (space.Lines.empty() && model_.options.UseSampleOrder)
+            continue;
         Space region;
         region.Lines.reserve(space.Lines.size());
         for (auto line : space.Lines)
@@ -56,7 +58,24 @@ Space Search::Positions(const State& state, int node, int shape, bool requireAll
     }
     if (requireAll)
         return {};
-    return ConfigurationSpacesGrid2D::GetMaximumIntersection(regions, satisfied);
+    auto best = ConfigurationSpacesGrid2D::GetMaximumIntersection(regions, satisfied);
+    if (!model_.options.UseSampleOrder || !satisfied)
+        return best;
+    // The sweep finds every maximum. The reference keeps the first subset
+    // in shuffled order. Select its members without enumerating 2^n subsets.
+    std::vector<Line> selected;
+    int remaining = satisfied;
+    for (const auto& region : regions) {
+        auto hit = OrthogonalLineIntersection::GetIntersections(best.Lines, region.Lines);
+        if (hit.empty())
+            continue;
+        best.Lines = std::move(hit);
+        selected = selected.empty() ? region.Lines
+                                    : OrthogonalLineIntersection::GetIntersections(selected, region.Lines);
+        if (--remaining == 0)
+            break;
+    }
+    return {std::move(selected), {}};
 }
 
 Space Search::CollisionFree(const State& state, int node, int shape, const Space& candidates) {
@@ -81,6 +100,35 @@ Space Search::CollisionFree(const State& state, int node, int shape, const Space
 
 bool Search::Perturb(const State& state, const std::vector<int>& movable, int& node, Placement& candidate) {
     const bool changeShape = rng_.NextDouble() < 0.4;
+    if (model_.options.UseSampleOrder) {
+        // A no-op is still a trial. A valid initial layout must survive its
+        // first perturbation before the reference solver descends.
+        node = movable.front();
+        candidate = state[node];
+        std::vector<int> choices;
+        for (int id : movable) {
+            if (!changeShape || model_.rooms[id].shapes.size() > 2)
+                choices.push_back(id);
+        }
+        if (choices.empty())
+            return true;
+        node = choices[rng_.Index(choices.size())];
+        candidate = state[node];
+        if (!changeShape) {
+            int satisfied = 0;
+            auto region = Positions(state, node, candidate.shape, false, satisfied);
+            if (satisfied) {
+                candidate.position = region.GetRandomPosition(rng_);
+                return true;
+            }
+        }
+        if (model_.rooms[node].shapes.size() > 2) {
+            auto shapes = model_.Choices(state, node, false);
+            if (!shapes.empty())
+                candidate.shape = shapes[rng_.Index(shapes.size())];
+        }
+        return true;
+    }
     std::vector<int> eligible;
     if (changeShape) {
         for (int n : movable)

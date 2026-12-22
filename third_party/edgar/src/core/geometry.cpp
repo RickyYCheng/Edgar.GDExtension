@@ -318,7 +318,7 @@ std::vector<Line> OrthogonalLineIntersection::RemoveIntersections(const Lines& l
         if (hits.empty())
             result.push_back(l);
         else {
-            auto pieces = PartitionByIntersection(l, hits);
+            auto pieces = PartitionByIntersection(l.GetNormalized(), hits);
             result.insert(result.end(), pieces.begin(), pieces.end());
         }
     }
