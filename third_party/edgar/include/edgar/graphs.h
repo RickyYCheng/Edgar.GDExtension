@@ -33,6 +33,7 @@ template <class T> void AddDistinct(std::vector<T>& list, const T& v) {
 using Adjacency = std::vector<std::vector<int>>;
 using Faces = std::vector<std::vector<int>>;
 bool PlanarFaces(const Adjacency& graph, Faces& faces);
+std::vector<std::pair<int, int>> Bridges(const Adjacency& graph);
 std::vector<std::pair<int, int>> MaximumMatching(int left, int right,
                                                  const std::vector<std::pair<int, int>>& edges);
 } // namespace detail
@@ -211,27 +212,8 @@ struct GraphAlgorithms {
     }
     template <class T> static std::vector<Edge<T>> FindBridges(const Graph<T>& g) {
         std::vector<Edge<T>> result;
-        auto adj = g.IndexedNeighbors();
-        std::vector<int> seen(g.VerticesCount, -1), low(g.VerticesCount);
-        int timer = 0;
-        auto dfs = [&](auto&& visit, int u, int parent) -> void {
-            seen[u] = low[u] = timer++;
-            for (int v : adj[u]) {
-                if (v == parent)
-                    continue;
-                if (seen[v] >= 0)
-                    low[u] = std::min(low[u], seen[v]);
-                else {
-                    visit(visit, v, u);
-                    low[u] = std::min(low[u], low[v]);
-                    if (low[v] > seen[u])
-                        result.emplace_back(g.Vertices[v], g.Vertices[u]);
-                }
-            }
-        };
-        for (int i = 0; i < g.VerticesCount; ++i)
-            if (seen[i] < 0)
-                dfs(dfs, i, -1);
+        for (auto [u, v] : detail::Bridges(g.IndexedNeighbors()))
+            result.emplace_back(g.Vertices[v], g.Vertices[u]);
         return result;
     }
 };

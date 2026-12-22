@@ -22,7 +22,7 @@ Pair Key(int a, int b) {
 }
 struct Segment {
     Path contacts;
-    Path path;
+    Path interior;
 };
 
 // A Demoucron embedding of a biconnected block. Grow from a single cycle by
@@ -46,13 +46,25 @@ struct Embedding {
             drawn.insert(Key(path[i - 1], path[i]));
     }
     // Recover a path between two contacts using only an undrawn component.
-    Path Join(int start, int goal, const std::vector<bool>& component) const {
+    Path Join(int start, int goal, const Path& interior = {}) const {
+        std::vector<bool> component(adj.size(), interior.empty());
+        for (int v : interior)
+            component[v] = true;
+        // The first neighbor on the far side breaks ties for a segment.
+        // The initial cycle instead takes the shortest detour around its first edge.
+        int last = -1;
+        if (!interior.empty()) {
+            auto found = std::find_if(adj[goal].begin(), adj[goal].end(), [&](int v) { return component[v]; });
+            if (found == adj[goal].end())
+                throw std::logic_error("Missing segment attachment");
+            last = *found;
+        }
         Path queue{start}, parent(adj.size(), -1);
         parent[start] = start;
         for (size_t i = 0; i < queue.size(); ++i) {
             int u = queue[i];
             for (int v : adj[u]) {
-                if (v == goal && u != start) {
+                if (v == goal && u != start && (last < 0 || u == last)) {
                     Path p{goal};
                     for (; u != start; u = parent[u])
                         p.push_back(u);
@@ -68,40 +80,44 @@ struct Embedding {
         }
         return {};
     }
-    std::vector<Segment> Segments() const {
+    std::vector<Segment> Segments(const std::vector<Pair>& edges) const {
         std::vector<Segment> segments;
         std::vector<bool> seen = placed;
-        for (int v = 0; v < int(adj.size()); ++v) {
-            if (adj[v].empty())
-                continue;
-            if (placed[v]) {
-                for (int w : adj[v])
-                    if (v < w && placed[w] && !drawn.count({v, w}))
-                        segments.push_back({{v, w}, {v, w}});
-            } else if (!seen[v]) {
+        // Use first appearance in the block, independent of the room IDs.
+        // Components precede chords when both have the same number of choices.
+        for (auto [a, b] : edges) {
+            for (int v : {a, b}) {
+                if (seen[v])
+                    continue;
                 Path component{v}, contacts;
-                std::vector<bool> inside(adj.size(), false);
-                seen[v] = inside[v] = true;
+                seen[v] = true;
                 for (size_t i = 0; i < component.size(); ++i) {
                     for (int w : adj[component[i]]) {
                         if (placed[w])
                             AddDistinct(contacts, w);
                         else if (!seen[w]) {
                             component.push_back(w);
-                            seen[w] = inside[w] = true;
+                            seen[w] = true;
                         }
                     }
                 }
                 if (contacts.size() < 2)
                     throw std::logic_error("Incomplete biconnected block");
-                segments.push_back({contacts, Join(contacts[0], contacts[1], inside)});
+                segments.push_back({std::move(contacts), std::move(component)});
             }
         }
+        for (auto [a, b] : edges)
+            if (placed[a] && placed[b] && !drawn.count(Key(a, b)))
+                segments.push_back({{a, b}, {}});
         return segments;
     }
-    void Split(size_t face, const Path& path) {
+    void Split(size_t face, Path path) {
         auto& boundary = faces[face];
         size_t a = IndexOf(boundary, path.front()), b = IndexOf(boundary, path.back());
+        if (a > b) {
+            std::swap(a, b);
+            std::reverse(path.begin(), path.end());
+        }
         Path first = path, second(path.rbegin(), path.rend());
         for (size_t i = (b + 1) % boundary.size(); i != a; i = (i + 1) % boundary.size())
             first.push_back(boundary[i]);
@@ -113,11 +129,7 @@ struct Embedding {
     }
     bool Build(const std::vector<Pair>& edges) {
         auto [a, b] = edges.front();
-        if (edges.size() == 1) {
-            faces.push_back({a, b});
-            return true;
-        }
-        auto cycle = Join(a, b, std::vector<bool>(adj.size(), true));
+        auto cycle = Join(a, b);
         if (cycle.empty())
             throw std::logic_error("Block has no cycle");
         Draw(cycle);
@@ -125,7 +137,7 @@ struct Embedding {
         faces.push_back(cycle);
         faces.emplace_back(cycle.rbegin(), cycle.rend());
         while (drawn.size() < edges.size()) {
-            auto segments = Segments();
+            auto segments = Segments(edges);
             size_t bestCount = faces.size() + 1, chosen = 0;
             const Segment* best = nullptr;
             for (const auto& s : segments) {
@@ -146,53 +158,93 @@ struct Embedding {
                     best = &s;
                 }
             }
-            if (!best || best->path.empty())
+            if (!best)
                 throw std::logic_error("Embedding made no progress");
-            Split(chosen, best->path);
+            auto path = best->interior.empty() ? best->contacts
+                                                : Join(best->contacts[0], best->contacts[1], best->interior);
+            if (path.empty())
+                throw std::logic_error("Segment is disconnected");
+            Split(chosen, std::move(path));
         }
         return true;
     }
 };
+
+// DFS postorder is part of the seeded traversal. Keep the active path on the
+// heap so an imported level with a long chain cannot exhaust the thread stack.
+struct BlockSearch {
+    const Adjacency& graph;
+    Path order, low;
+    int clock = 0;
+
+    explicit BlockSearch(const Adjacency& source) : graph(source), order(source.size(), -1), low(source.size()) {}
+
+    std::vector<std::vector<Pair>> Visit(int root) {
+        struct Frame {
+            int node;
+            size_t next;
+            size_t firstEdge;
+        };
+        std::vector<std::vector<Pair>> blocks;
+        std::vector<Pair> edges;
+        std::vector<Frame> path{{root, 0, 0}};
+        order[root] = low[root] = clock++;
+        while (!path.empty()) {
+            auto& frame = path.back();
+            int u = frame.node;
+            int parent = path.size() > 1 ? path[path.size() - 2].node : -1;
+            if (frame.next < graph[u].size()) {
+                int v = graph[u][frame.next++];
+                if (v == parent || v == u)
+                    continue;
+                if (order[v] < 0) {
+                    order[v] = low[v] = clock++;
+                    path.push_back({v, 0, edges.size()});
+                    edges.emplace_back(u, v);
+                } else if (order[v] < order[u]) {
+                    edges.emplace_back(u, v);
+                    low[u] = std::min(low[u], order[v]);
+                }
+                continue;
+            }
+            size_t first = frame.firstEdge;
+            path.pop_back();
+            if (parent < 0)
+                continue;
+            low[parent] = std::min(low[parent], low[u]);
+            if (low[u] >= order[parent]) {
+                blocks.emplace_back(edges.begin() + first, edges.end());
+                std::reverse(blocks.back().begin(), blocks.back().end());
+                edges.resize(first);
+            }
+        }
+        return blocks;
+    }
+};
 } // namespace
+
+std::vector<Pair> Bridges(const Adjacency& graph) {
+    std::vector<Pair> result;
+    BlockSearch search(graph);
+    for (int root = 0; root < int(graph.size()); ++root) {
+        if (search.order[root] >= 0)
+            continue;
+        for (const auto& block : search.Visit(root))
+            if (block.size() == 1)
+                result.push_back(block.front());
+    }
+    return result;
+}
 
 bool PlanarFaces(const Adjacency& graph, Faces& faces) {
     faces.clear();
-    const int n = int(graph.size());
-    if (!n)
-        return true;
-    int time = 0;
-    Path in(n, -1), low(n, -1);
-    std::vector<Pair> edges;
-    std::vector<std::vector<Pair>> blocks;
-    auto visit = [&](auto&& dfs, int u, int parent) -> void {
-        in[u] = low[u] = time++;
-        for (int v : graph[u]) {
-            if (v == parent || v == u)
-                continue;
-            if (in[v] < 0) {
-                size_t start = edges.size();
-                edges.emplace_back(u, v);
-                dfs(dfs, v, u);
-                low[u] = std::min(low[u], low[v]);
-                if (low[v] >= in[u]) {
-                    blocks.emplace_back(edges.begin() + start, edges.end());
-                    // Tarjan's edge stack is popped in reverse visitation order.
-                    std::reverse(blocks.back().begin(), blocks.back().end());
-                    edges.resize(start);
-                }
-            } else if (in[v] < in[u]) {
-                edges.emplace_back(u, v);
-                low[u] = std::min(low[u], in[v]);
-            }
-        }
-    };
+    BlockSearch search(graph);
     // Reverse Tarjan's block order so a child shares at most one vertex with
     // the current drawing. Splice its outer face at that articulation point.
-    for (int root = 0; root < n; ++root) {
-        if (in[root] >= 0)
+    for (int root = 0; root < int(graph.size()); ++root) {
+        if (search.order[root] >= 0)
             continue;
-        blocks.clear();
-        visit(visit, root, -1);
+        auto blocks = search.Visit(root);
         if (blocks.empty()) {
             if (faces.empty())
                 faces.emplace_back();
@@ -200,10 +252,15 @@ bool PlanarFaces(const Adjacency& graph, Faces& faces) {
         }
         for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
             int articulation = it->back().first;
-            Embedding drawing(graph.size(), *it);
-            if (!drawing.Build(*it))
-                return false;
-            auto& added = drawing.faces;
+            Faces added;
+            if (it->size() == 1) {
+                added.push_back({articulation, it->front().second});
+            } else {
+                Embedding drawing(graph.size(), *it);
+                if (!drawing.Build(*it))
+                    return false;
+                added = std::move(drawing.faces);
+            }
             auto incident = [articulation](const Faces& walks) {
                 size_t selected = Missing;
                 for (size_t i = 0; i < walks.size(); ++i)

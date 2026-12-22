@@ -62,6 +62,35 @@ void check_layout(const LevelDescriptionGrid2D<Id> &level, const LayoutGrid2D<Id
     }
 }
 
+// The same two input orders are exercised by the C# and GDScript kernels.
+void check_grid_order() {
+    using Edges = std::vector<std::pair<int, int>>;
+    auto verify = [](const Edges &edges, const std::vector<std::vector<int>> &expected) {
+        UndirectedAdjacencyListGraph<int> graph;
+        for (int i = 0; i < 9; ++i)
+            graph.AddVertex(i);
+        for (auto [a, b] : edges)
+            graph.AddEdge(a, b);
+        const auto chains = BreadthFirstChainDecomposition<int>().GetChains(graph);
+        check(chains.size() == expected.size(), "Grid chain count");
+        for (size_t i = 0; i < chains.size(); ++i)
+            check(chains[i].Nodes == expected[i], "Grid chain order");
+    };
+    verify({{0,1},{1,2},{0,3},{1,4},{2,5},{3,4},{4,5},{3,6},{4,7},{5,8},{6,7},{7,8}},
+           {{5,4,7,8},{3,6},{1,0},{2}});
+    verify({{8,7},{7,6},{8,5},{7,4},{6,3},{4,5},{3,4},{2,5},{1,4},{0,3},{1,2},{0,1}},
+           {{0,3,4,1},{5,2},{6,7},{8}});
+}
+
+void check_long_path() {
+    Edgar::detail::Adjacency graph(20001);
+    for (int i = 1; i < int(graph.size()); ++i) {
+        graph[i - 1].push_back(i);
+        graph[i].push_back(i - 1);
+    }
+    check(Edgar::detail::Bridges(graph).size() == graph.size() - 1, "Bridges on a long path");
+}
+
 void check_reuse() {
     const auto level = hallway(10, {false, {passage(5), passage(7)}}, {true, {passage(2), passage(3)}});
     GraphBasedGeneratorConfiguration<int> config;
@@ -226,6 +255,8 @@ void check_lifetime(bool sampled) {
 
 int main() {
     try {
+        check_grid_order();
+        check_long_path();
         check_reuse();
         check_room_ids();
         check_lifetime(false);

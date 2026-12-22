@@ -13,7 +13,9 @@ std::vector<Chain<int>> Decompose(const UndirectedAdjacencyListGraph<int>& graph
         throw std::invalid_argument("Level graph must be connected");
     if (graph.Vertices.empty())
         return {};
-    auto faces = GraphUtils::GetPlanarFaces(graph);
+    Faces faces;
+    if (graph.Edges.size() + 1 != graph.Vertices.size())
+        faces = GraphUtils::GetPlanarFaces(graph);
     if (!faces.empty()) {
         auto largest = std::max_element(faces.begin(), faces.end(),
                                         [](const auto& a, const auto& b) { return a.size() < b.size(); });
