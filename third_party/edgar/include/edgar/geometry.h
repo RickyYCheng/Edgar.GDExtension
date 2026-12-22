@@ -133,6 +133,7 @@ struct RectangleGrid2D {
 
 class PolygonGrid2D {
     std::vector<Vector2Int> points_;
+    bool hasHole_ = false;
 
 public:
     static constexpr std::array<int, 4> PossibleRotations{0, 90, 180, 270};
@@ -140,6 +141,7 @@ public:
     explicit PolygonGrid2D(std::vector<Vector2Int> points);
     static PolygonGrid2D GetSquare(int a) { return GetRectangle(a, a); }
     static PolygonGrid2D GetRectangle(int width, int height);
+    bool HasHole() const { return hasHole_; }
     const std::vector<Vector2Int>& GetPoints() const& { return points_; }
     std::vector<Vector2Int> GetPoints() && { return std::move(points_); }
     std::vector<OrthogonalLineGrid2D> GetLines() const;

@@ -27,6 +27,32 @@ std::vector<int> G::BipartiteIndependentSet(int left, int right, const Pairs& ed
 }
 
 namespace {
+// A shared vertex is ambiguous for the usual reflex-corner cuts. In each
+// band between consecutive vertex heights the filled intervals are constant.
+std::vector<RectangleGrid2D> PartitionWithHole(const Ring& ring) {
+    std::vector<int> heights;
+    for (V p : ring)
+        heights.push_back(p.Y);
+    std::sort(heights.begin(), heights.end());
+    heights.erase(std::unique(heights.begin(), heights.end()), heights.end());
+    std::vector<RectangleGrid2D> result;
+    std::vector<int> crossings;
+    for (size_t i = 1; i < heights.size(); ++i) {
+        const int y = heights[i - 1];
+        crossings.clear();
+        V a = ring.back();
+        for (V b : ring) {
+            if ((a.Y > y) != (b.Y > y))
+                crossings.push_back(b.X);
+            a = b;
+        }
+        std::sort(crossings.begin(), crossings.end());
+        for (size_t j = 1; j < crossings.size(); j += 2)
+            result.emplace_back(V{crossings[j - 1], y}, V{crossings[j], heights[i]});
+    }
+    return result;
+}
+
 bool Reflex(const Ring& ring, size_t i) {
     const size_t n = ring.size();
     V a = ring[i] - ring[(i + n - 1) % n], b = ring[(i + 1) % n] - ring[i];
@@ -108,6 +134,8 @@ Ring Slice(const Ring& p, size_t first, size_t last) {
 } // namespace
 
 std::vector<RectangleGrid2D> G::GetPartitions(const PolygonGrid2D& polygon) {
+    if (polygon.HasHole())
+        return PartitionWithHole(polygon.GetPoints());
     if (polygon.GetPoints().size() == 4)
         return {polygon.BoundingRectangle};
     std::vector<RectangleGrid2D> result;

@@ -22,7 +22,42 @@ int Negate(int n) {
     return Coordinate(-int64_t(n));
 }
 
-RectangleGrid2D CheckOutline(const std::vector<V>& p) {
+// A Godot limit template can describe one inner boundary joined to the
+// outside contour at a single corner. All other intersections are invalid.
+bool Clockwise(const std::vector<V>& ring) {
+    const auto first = size_t(std::min_element(ring.begin(), ring.end()) - ring.begin());
+    return ring[(first + 1) % ring.size()].Y > ring[first].Y;
+}
+
+bool NestedHole(const std::vector<V>& p, V join) {
+    const auto first = std::find(p.begin(), p.end(), join);
+    const auto last = std::find(first + 1, p.end(), join);
+    if (last == p.end() || std::find(last + 1, p.end(), join) != p.end())
+        return false;
+
+    std::vector<V> outer(first, last), inner(last, p.end());
+    inner.insert(inner.end(), p.begin(), first);
+    if (outer.size() < 4 || inner.size() < 4)
+        return false;
+    if (!Clockwise(outer))
+        outer.swap(inner);
+    if (!Clockwise(outer) || Clockwise(inner))
+        return false;
+
+    // The intersection checks leave every non-join vertex off the other
+    // contour. One witness distinguishes a hole from a second solid outside.
+    const V point = inner[1];
+    bool inside = false;
+    V a = outer.back();
+    for (V b : outer) {
+        if (a.X == b.X && a.X > point.X && (a.Y > point.Y) != (b.Y > point.Y))
+            inside = !inside;
+        a = b;
+    }
+    return inside;
+}
+
+RectangleGrid2D CheckOutline(const std::vector<V>& p, bool& hasHole) {
     const size_t n = p.size();
     if (n < 4)
         throw std::invalid_argument("A polygon needs at least four vertices");
@@ -39,19 +74,28 @@ RectangleGrid2D CheckOutline(const std::vector<V>& p) {
         high.X = std::max(high.X, a.X);
         high.Y = std::max(high.Y, a.Y);
     }
-    // At the lowest leftmost vertex a clockwise simple contour must go up.
-    size_t left = size_t(std::min_element(p.begin(), p.end()) - p.begin());
-    if (sides[left].GetDirection() != D::Top)
+    // The next edge at the lowest leftmost vertex determines the winding.
+    if (!Clockwise(p))
         throw std::invalid_argument("Polygon vertices must be clockwise");
+    V join;
     for (size_t i = 0; i < n; ++i) {
         for (size_t j = i + 2; j < n; ++j) {
             if (i == 0 && j == n - 1)
                 continue;
             Line intersection;
-            if (OrthogonalLineIntersection::TryGetIntersection(sides[i], sides[j], intersection))
+            if (!OrthogonalLineIntersection::TryGetIntersection(sides[i], sides[j], intersection))
+                continue;
+            V hit = intersection.From;
+            if (intersection.Length || (hasHole && hit != join) ||
+                (sides[i].From != hit && sides[i].To != hit) ||
+                (sides[j].From != hit && sides[j].To != hit))
                 throw std::invalid_argument("Polygon sides must not intersect");
+            hasHole = true;
+            join = hit;
         }
     }
+    if (hasHole && !NestedHole(p, join))
+        throw std::invalid_argument("Expected a single nested hole at the shared corner");
     return {low, high};
 }
 } // namespace
@@ -294,7 +338,7 @@ RectangleGrid2D RectangleGrid2D::Rotate(int degrees) const {
 }
 
 PolygonGrid2D::PolygonGrid2D(std::vector<V> p)
-    : points_(std::move(p)), BoundingRectangle(CheckOutline(points_)) {}
+    : points_(std::move(p)), BoundingRectangle(CheckOutline(points_, hasHole_)) {}
 PolygonGrid2D PolygonGrid2D::GetRectangle(int width, int height) {
     if (width <= 0 || height <= 0)
         throw std::invalid_argument("Rectangle dimensions must be positive");
