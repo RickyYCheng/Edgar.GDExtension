@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://feph2eqaod3s"]
+
+[ext_resource type="PackedScene" path="res://tests/room.tscn" id="1"]
+
+[node name="Inherited" instance=ExtResource("1")]
+metadata/anchor = Vector2(1, 1)

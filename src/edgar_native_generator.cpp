@@ -99,24 +99,26 @@ Dictionary get_link(const String &name, const Ref<Resource> &proxy) {
         const Variant value = proxy->call("get_lnk", name);
         return value.get_type() == Variant::DICTIONARY ? Dictionary(value) : Dictionary();
     }
+    const String path = EdgarNativeKernel::resolve_path(name);
     auto *loader = ResourceLoader::get_singleton();
-    if ((!name.begins_with("res://") && !name.begins_with("uid://")) || name.contains("..") ||
-            !loader->exists(name, "PackedScene")) {
+    if (!path.begins_with("res://") || path.contains("\\") || path.split("/").has("..") ||
+            (path.get_extension() != "tscn" && path.get_extension() != "scn") || !loader->exists(path, "PackedScene")) {
         return {};
     }
-    const Ref<PackedScene> scene = loader->load(name, "PackedScene");
-    if (scene.is_null()) {
-        return {};
-    }
-    const Ref<SceneState> state = scene->get_state();
-    if (state.is_null() || state->get_node_count() == 0) {
-        return {};
-    }
-    for (int i = 0; i < state->get_node_property_count(0); ++i) {
-        if (state->get_node_property_name(0, i) == StringName("metadata/lnk")) {
-            const Variant value = state->get_node_property_value(0, i);
-            return value.get_type() == Variant::DICTIONARY ? Dictionary(value) : Dictionary();
+    Ref<PackedScene> scene = loader->load(path, "PackedScene");
+    while (scene.is_valid()) {
+        const Ref<SceneState> state = scene->get_state();
+        if (state.is_null() || state->get_node_count() == 0) {
+            break;
         }
+        for (int i = 0; i < state->get_node_property_count(0); ++i) {
+            if (state->get_node_property_name(0, i) == StringName("metadata/lnk")) {
+                const Variant value = state->get_node_property_value(0, i);
+                return value.get_type() == Variant::DICTIONARY ? Dictionary(value) : Dictionary();
+            }
+        }
+        // Inherited scenes store only overrides. The root instance is their base.
+        scene = state->get_node_instance(0);
     }
     return {};
 }
@@ -157,21 +159,54 @@ Ref<EdgarNativeGenerator> EdgarNativeGenerator::cons(Variant raw_nodes, Variant 
 }
 
 bool EdgarNativeGenerator::resource_valid(Ref<Resource> resource) {
-    return resource.is_valid() && resource->has_meta("is_edgar_graph") &&
-            edgar::is_flag(resource->get_meta("is_edgar_graph"));
+    if (resource.is_null()) {
+        return false;
+    }
+    if (resource->has_method("get_edgar_graph_data")) {
+        return true;
+    }
+    const Variant marker = resource->get_meta("is_edgar_graph", false);
+    return edgar::is_flag(marker) && bool(marker);
 }
 
 Ref<EdgarNativeGenerator> EdgarNativeGenerator::from_resource(Ref<Resource> level) {
-    if (!resource_valid(level) || !level->has_meta("nodes") || !level->has_meta("edges") ||
-            !level->has_meta("layers")) {
+    if (!resource_valid(level)) {
         return {};
     }
-    const Variant nodes = level->get_meta("nodes");
-    const Variant edges = level->get_meta("edges");
-    const Variant paths = level->get_meta("layers");
-    if (nodes.get_type() != Variant::DICTIONARY || edges.get_type() != Variant::ARRAY ||
+    const bool provider = level->has_method("get_edgar_graph_data");
+    Dictionary data;
+    if (provider) {
+        const Variant graph = level->call("get_edgar_graph_data");
+        if (graph.get_type() != Variant::DICTIONARY) {
+            return {};
+        }
+        data = graph;
+    } else {
+        for (const char *field : {"nodes", "edges", "layers", "minimum_room_distance",
+                     "room_template_repeat_mode_default", "room_template_repeat_mode_override"}) {
+            if (level->has_meta(field)) {
+                data[field] = level->get_meta(field);
+            }
+        }
+    }
+    const Variant raw_nodes = data.get("nodes", Variant());
+    const Variant edges = data.get("edges", Variant());
+    const Variant paths = data.get("layers", Variant());
+    if (raw_nodes.get_type() != Variant::DICTIONARY || edges.get_type() != Variant::ARRAY ||
             paths.get_type() != Variant::ARRAY) {
         return {};
+    }
+    Dictionary nodes = raw_nodes;
+    if (provider && !level->get_path().is_empty()) {
+        // File graphs use sorted room order for seed replay. Leave the source
+        // and the insertion order of procedural graphs untouched.
+        Array keys = nodes.keys();
+        keys.sort();
+        Dictionary ordered;
+        for (int i = 0; i < keys.size(); ++i) {
+            ordered[keys[i]] = nodes[keys[i]];
+        }
+        nodes = ordered;
     }
 
     const Array raw_layers = paths;
@@ -204,9 +239,9 @@ Ref<EdgarNativeGenerator> EdgarNativeGenerator::from_resource(Ref<Resource> leve
         }
         layers.push_back(layer);
     }
-    return cons(nodes, edges, layers, level->get_meta("minimum_room_distance", 0),
-            level->get_meta("room_template_repeat_mode_default", -1),
-            level->get_meta("room_template_repeat_mode_override", -1));
+    return cons(nodes, edges, layers, data.get("minimum_room_distance", 0),
+            data.get("room_template_repeat_mode_default", -1),
+            data.get("room_template_repeat_mode_override", -1));
 }
 
 void EdgarNativeGenerator::inject_seed(Variant seed) {

@@ -5,7 +5,7 @@ extends SceneTree
 ## Run against an Edgar.Godot 0.7 checkout with both kernel sources installed.
 
 const Guide := preload("res://examples/shared/guide.gd")
-const Reference := preload("res://addons/edgar.godot/kernel/edgar_gdscript_generator.gd")
+const Reference := preload("res://addons/edgar.godot/kernel/internal/edgar_gdscript_generator.gd")
 var checked := 0
 var failures := 0
 
@@ -33,7 +33,7 @@ func _run() -> void:
 				renderer.generate_layout()
 			_compare(renderer.generator, renderer.level, start + i, Guide.SCENES[page])
 		scene.free()
-	var limit := load("res://examples/shared/level.edgar-graph")
+	var limit := load("res://examples/shared/level.edgar-graph") as EdgarGraphResource
 	var generator := EdgarGodotGenerator.from_resource(limit)
 	for i in samples:
 		_compare(generator, limit, i, "limit room")
@@ -43,19 +43,22 @@ func _run() -> void:
 	quit(1 if failures or not checked else 0)
 
 
-func _compare(native: EdgarGodotGenerator, level: Resource, value: int, label: String) -> void:
+func _compare(native: EdgarGodotGenerator, level: EdgarGraphResource, value: int, label: String) -> void:
 	checked += 1
-	if not native or native.get_backend() != &"native":
+	if not level or not native or native.get_backend() != &"native":
 		failures += 1
 		printerr("Missing native generator for ", label)
 		return
-	# Use the same normalized metadata and public layout checks on both results.
-	var reference := Reference.cons(native._nodes, native._edges, native._layers,
-			level.get_meta("minimum_room_distance", 0), level.get_meta("room_template_repeat_mode_default", -1),
-			level.get_meta("room_template_repeat_mode_override", -1))
+	# The reference adapter consumes normalized inputs. The standalone extension
+	# must produce the same layout directly from the original graph resource.
+	var reference := Reference.cons(native._nodes, native._edges, native._layers, level.minimum_room_distance,
+			level.room_template_repeat_mode_default, level.room_template_repeat_mode_override)
+	var direct: RefCounted = ClassDB.class_call_static(&"EdgarNativeGenerator", &"from_resource", level)
 	var actual := native.generate_layout_with_seed_injection(value)
 	var expected := native._layout(reference.generate_layout_with_seed_injection(value)) if reference else {}
+	var standalone := native._layout(direct.generate_layout_with_seed_injection(value)) if direct else {}
 	if actual.is_empty() or actual != expected or var_to_bytes(actual) != var_to_bytes(expected) \
+			or standalone != actual or var_to_bytes(standalone) != var_to_bytes(actual) \
 			or actual != native.generate_layout_with_seed_injection(value):
 		failures += 1
 		printerr("Layout mismatch at ", label, ", seed ", value)

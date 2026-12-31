@@ -13,5 +13,6 @@ protected:
     static void _bind_methods();
 
 public:
+    static godot::String resolve_path(const godot::String &reference);
     static godot::Ref<godot::Resource> get_proxy();
 };

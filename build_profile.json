@@ -4,6 +4,7 @@
         "ProjectSettings",
         "RandomNumberGenerator",
         "ResourceLoader",
+        "ResourceUID",
         "SceneState"
     ]
 }

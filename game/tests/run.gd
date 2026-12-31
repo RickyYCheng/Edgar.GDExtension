@@ -3,10 +3,18 @@
 
 extends SceneTree
 
+class GraphProvider extends Resource:
+	var data: Variant
+
+	func get_edgar_graph_data() -> Variant:
+		return data
+
+
 const GENERATOR := &"EdgarNativeGenerator"
 const PROXY_PATH := "Edgar/kernel/edgar_kernel_proxy"
 const PROXY := preload("proxy.gd")
 const ROOM := "res://tests/room.tscn"
+const INHERITED := "res://tests/inherited_room.tscn"
 const NODES := {
 	"A": {"edgar_layer": 0, "is_corridor_room": false},
 	"Ω": {"edgar_layer": 0.0, "is_corridor_room": 0.0, "repeat_mode": 2.0},
@@ -29,6 +37,7 @@ func _run() -> void:
 		_seed_and_repeat()
 		_geometry()
 		_resources()
+		_graph_provider()
 		_invalid()
 		_lifetimes()
 		await _stepping()
@@ -61,6 +70,11 @@ func _make(nodes: Dictionary, edges: Array, layers: Array, distance = 0, fallbac
 
 
 func _contract() -> void:
+	# Internal ClassDB entries must leave script class names available to the host.
+	for id in [&"EdgarNativeKernel", GENERATOR]:
+		var script := GDScript.new()
+		script.source_code = "class_name %s\nextends RefCounted\n" % id
+		_check(script.reload() == OK and script.get_global_name() == id, "host can declare " + id)
 	var methods := {&"cons": 6, &"inject_seed": 1, &"generate_layout": 0, &"generate_layout_with_seed_injection": 1,
 			&"begin_generation": 1, &"step_generation": 2, &"cancel_generation": 0, &"is_generating": 0}
 	for method in ClassDB.class_get_method_list(GENERATOR, true):
@@ -181,24 +195,60 @@ func _resource(resource: Resource) -> Variant:
 func _resources() -> void:
 	var level := Resource.new()
 	_check(_resource(null) == null and _resource(level) == null, "missing metadata")
-	level.set_meta("is_edgar_graph", "yes")
-	_check(not ClassDB.class_call_static(GENERATOR, &"resource_valid", level), "invalid graph flag")
+	for flag in ["yes", false, 0, 0.0, 2]:
+		level.set_meta("is_edgar_graph", flag)
+		_check(not ClassDB.class_call_static(GENERATOR, &"resource_valid", level), "invalid graph flag %s" % flag)
 	level.set_meta("is_edgar_graph", true)
 	level.set_meta("nodes", {"A": NODES.A})
 	level.set_meta("edges", [])
 	level.set_meta("layers", [PackedStringArray([ROOM])])
 	var generator: Variant = _resource(level)
 	_check(generator != null and generator.generate_layout().rooms[0].template == ROOM, "root scene metadata")
+	var scene_uid := ResourceUID.id_to_text(ResourceLoader.get_resource_uid(INHERITED))
+	_check(scene_uid.begins_with("uid://"), "inherited scene UID")
+	for reference in [INHERITED, scene_uid]:
+		level.set_meta("layers", [[reference]])
+		generator = _resource(level)
+		_check(generator != null and generator.generate_layout().rooms[0].template == reference, "inherited scene metadata")
 	level.set_meta("layers", [[ROOM, ROOM]])
 	_check(_resource(level) == null, "duplicate template")
 	level.set_meta("layers", [["res://tests/missing.tscn"]])
 	_check(_resource(level) == null, "missing template")
 	level.set_meta("layers", [["virtual"], ["virtual"]])
-	ProjectSettings.set_setting(PROXY_PATH, "res://tests/proxy.gd")
-	generator = _resource(level)
-	_check(generator != null and generator.generate_layout().rooms[0].template == "virtual", "static proxy")
-	_check(PROXY.requests == ["virtual"], "per-resource proxy cache")
+	var proxy_path := "res://tests/proxy.gd"
+	for reference in [proxy_path, ResourceUID.id_to_text(ResourceLoader.get_resource_uid(proxy_path))]:
+		PROXY.requests.clear()
+		ProjectSettings.set_setting(PROXY_PATH, reference)
+		generator = _resource(level)
+		_check(generator != null and generator.generate_layout().rooms[0].template == "virtual", "static proxy")
+		_check(PROXY.requests == ["virtual"], "per-resource proxy cache")
 	ProjectSettings.set_setting(PROXY_PATH, null)
+
+
+func _graph_provider() -> void:
+	var graph := GraphProvider.new()
+	graph.data = {"nodes": {"Z": {}, "A": {}}, "edges": [{"from_node": "Z", "to_node": "A"}],
+			"layers": [[ROOM, INHERITED]], "room_template_repeat_mode_default": 2}
+	_check(ClassDB.class_call_static(GENERATOR, &"resource_valid", graph), "graph data provider")
+	var generator: Variant = _resource(graph)
+	var original: Dictionary = generator.generate_layout_with_seed_injection(3) if generator else {}
+	_check(not original.is_empty() and original.rooms[0].room == "Z", "procedural room order and node defaults")
+	graph.take_over_path("res://tests/provider.edgar-graph")
+	generator = _resource(graph)
+	var sorted: Dictionary = generator.generate_layout_with_seed_injection(3) if generator else {}
+	_check(not sorted.is_empty() and sorted.rooms[0].room == "A", "file graph room order")
+	_check(graph.data.nodes.keys() == ["Z", "A"] and graph.data.nodes.A.is_empty(), "provider data is read-only")
+	for field in ["minimum_room_distance", "room_template_repeat_mode_default", "room_template_repeat_mode_override"]:
+		var invalid := GraphProvider.new()
+		invalid.data = graph.data.duplicate()
+		invalid.data[field] = -2
+		_check(_resource(invalid) == null, "provider option " + field)
+	graph.set_meta("is_edgar_graph", true)
+	for field in graph.data:
+		graph.set_meta(field, graph.data[field])
+	for bad in [null, 42, {}, {"nodes": {}, "edges": [], "layers": "invalid"}]:
+		graph.data = bad
+		_check(_resource(graph) == null, "invalid provider data cannot fall back to metadata")
 
 
 func _invalid() -> void:
@@ -214,7 +264,12 @@ func _invalid() -> void:
 	for bad in [[], [EDGES[0]], EDGES + [EDGES[0]], EDGES + [{"from_node": "A", "to_node": "A"}],
 			[{"from_node": "H", "to_node": "missing"}], [null]]:
 		_check(_make(NODES, bad, layers) == null, "invalid graph")
-	for bad in [{}, {"A": {}}, {"A": {"edgar_layer": 0, "is_corridor_room": 2}},
+	var defaults: Variant = _make({"A": {}}, [], layers)
+	var explicit: Variant = _make({"A": NODES.A}, [], layers)
+	_check(defaults != null and defaults.generate_layout_with_seed_injection(7) == explicit.generate_layout_with_seed_injection(7),
+			"missing fields use the editor defaults")
+	for bad in [{}, {"A": {"edgar_layer": null}}, {"A": {"is_corridor_room": null}},
+			{"A": {"edgar_layer": 0, "is_corridor_room": 2}},
 			{"A": {"edgar_layer": 2, "is_corridor_room": false}}, {"A": NODES.A, "B": NODES.A}]:
 		_check(_make(bad, [], layers) == null, "invalid node or disconnected graph")
 	for patch in [{"boundary": []}, {"boundary": [Vector2(NAN, 1), Vector2(2, 1), Vector2.ZERO, Vector2(0, 1)]},

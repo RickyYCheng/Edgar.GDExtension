@@ -24,7 +24,11 @@ if generator != null:
     var layout: Dictionary = generator.generate_layout_with_seed_injection(7)
 ```
 
-`cons` takes nodes, edges and template layers. Optional arguments are minimum room distance (0), default repeat mode (−1) and override mode (−1). An override takes precedence over the node’s mode and the default. Invalid input returns `null`. An unsuccessful search returns an empty dictionary. Seeded calls on a shared instance are serialized. Use separate generators for parallel searches.
+`cons` takes nodes, edges and template layers. A room with no `edgar_layer` uses layer 0. A missing `is_corridor_room` means an ordinary room. Optional arguments are minimum room distance (0), default repeat mode (−1) and override mode (−1). An override takes precedence over the node’s mode and the default. Invalid input returns `null`. An unsuccessful search returns an empty dictionary. Seeded calls on a shared instance are serialized. Use separate generators for parallel searches.
+
+Use `ClassDB.class_call_static(&"EdgarNativeGenerator", &"from_resource", graph)` with an `EdgarGraphResource` or another resource implementing `get_edgar_graph_data()`. File-backed graphs use sorted room names for seed replay. In-memory graphs retain insertion order. Standalone projects may also supply graph metadata on a `Resource` marked `is_edgar_graph = true`.
+
+Resource layers contain lists of template paths or scene UIDs. The extension reads `lnk` from the scene root or its inherited base without instantiating the scene. With Edgar.Godot installed, its template proxy also resolves Tiled maps.
 
 ### Spread a search across frames
 
@@ -47,7 +51,7 @@ While `is_generating()` is true, a second start, reseeding and synchronous gener
 
 ## Edgar.Godot 0.7
 
-With Godot closed, copy the extension as above. Replace the contents of `addons/edgar.godot/kernel/edgar_binding.gd` in your consumer project with [edgar_binding.gd.in](edgar_binding.gd.in), keeping the existing UID. Reimport the project and check `generator.get_backend() == &"native"` on a generator created through `EdgarGodotGenerator`. The optional backend argument asserts which kernel is installed.
+With Godot closed, copy the extension as above. Replace the contents of `addons/edgar.godot/kernel/internal/edgar_binding.gd` in your consumer project with [edgar_binding.gd.in](edgar_binding.gd.in). Keep its UID and the adjacent `generator_factory.gd`. Reopen the project to let Godot discover the extension. Both native classes are internal ClassDB entries. Use `EdgarGodotGenerator` in the plugin and check `generator.get_backend() == &"native"`. The optional backend argument checks the installed binding. A mismatch returns `null`.
 
 Use the same engine, kernel build and ordered graph data on peers that regenerate from a seed. Exchange the final layout when peers can differ.
 

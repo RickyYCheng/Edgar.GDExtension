@@ -165,8 +165,8 @@ Edgar::LevelDescriptionGrid2D<std::string> decode_level(const Dictionary &nodes,
     const Array names = nodes.keys();
     for (int i = 0; i < names.size(); ++i) {
         const auto node = dictionary(nodes[names[i]]);
-        const int index = int(integer(node.get("edgar_layer", Variant()), 0, layers.size() - 1));
-        const Variant flag = node.get("is_corridor_room", Variant());
+        const int index = int(integer(node.get("edgar_layer", 0), 0, layers.size() - 1));
+        const Variant flag = node.get("is_corridor_room", false);
         if (!is_flag(flag) || !is_flag(node.get("is_pivot", false))) {
             throw std::invalid_argument("Expected a boolean or numeric room flag");
         }
